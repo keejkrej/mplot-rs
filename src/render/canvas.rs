@@ -1,25 +1,27 @@
+use std::collections::BTreeMap;
+
 use plotters::chart::ChartBuilder;
-use plotters::coord::types::RangedCoordf64;
+use plotters::coord::ranged1d::{BoldPoints, Ranged};
 use plotters::coord::Shift;
 use plotters::element::PathElement;
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
 use plotters::style::{FontDesc, FontTransform, IntoFont, RGBColor, ShapeStyle, TextStyle};
 
-use crate::axes::{data_bounds, format_axis_tick, tick_plan, view_limits, PanelScales};
+use crate::axes::{data_bounds, tick_plan, view_limits, AxisTicks, PanelScales};
 use crate::colormap::{Colormap, Normalize};
 use crate::gridspec::SubplotSlot;
 use crate::panel::{TickLabelRotation, TickLabels};
+use crate::render::axis::{AxisCoord, Chart};
 use crate::render::layout::{pad_inches_px, panel_rect_for_slot};
 use crate::render::legend::{collect_entries, draw_legend, legend_reserve_px};
 use crate::render::model::{CompiledFigure, CompiledPanel, CompiledSeries};
 use crate::render::mpl_style::{
     chart_margin_px, label_area_bottom_px, label_area_left_px, pt_to_px, stroke_width_px,
-    tick_size_px, title_pad_px, MPL_AXES_LINE_WIDTH, MPL_FONT, MPL_GRID, MPL_SPINE, MPL_TITLE_PAD,
+    tick_size_px, title_pad_px, MPL_FONT,
 };
 use crate::render::primitives::{draw_colorbar, draw_series, ClipRect};
-
-type Chart<'a, DB> = ChartContext<'a, DB, Cartesian2d<RangedCoordf64, RangedCoordf64>>;
+use crate::theme::{Theme, ThemeStyle};
 
 pub fn figure_dimensions(figure: &CompiledFigure) -> Result<(u32, u32, u32), &'static str> {
     let pad_px = pad_inches_px(figure.save_pad_inches, figure.dpi);
@@ -38,6 +40,10 @@ pub fn render_figure<DB: DrawingBackend>(
     if figure.panels.is_empty() {
         return Err("figure has no panels");
     }
+
+    let paper = figure.theme.style().paper.to_rgb();
+    root.fill(&paper)
+        .map_err(|_| "failed to initialize canvas")?;
 
     let (width_px, height_px, pad_px) = figure_dimensions(figure)?;
     let inner_w = width_px - 2 * pad_px;
@@ -66,8 +72,7 @@ pub fn render_figure<DB: DrawingBackend>(
                 rect.x,
                 inner_w.saturating_sub(rect.x + rect.width),
             );
-            area.fill(&RGBColor(255, 255, 255))
-                .map_err(|_| "failed to clear subplot")?;
+            area.fill(&paper).map_err(|_| "failed to clear subplot")?;
             draw_panel_in_area(figure, panel, &area)?;
         }
     } else {
@@ -158,46 +163,50 @@ fn draw_panel_in_area<DB: DrawingBackend>(
     let view = view_limits(panel, data);
     let (xmin, xmax) = view.x;
     let (ymin, ymax) = view.y;
-    let ticks = tick_plan(panel, view);
+    let mut ticks = tick_plan(panel, view);
 
     let label_px = pt_to_px(figure.label_fontsize, figure.dpi);
     let tick_px = pt_to_px(figure.tick_fontsize, figure.dpi);
     let title_px = pt_to_px(figure.title_fontsize, figure.dpi);
     let tick_mark = tick_size_px(figure.dpi);
-    let spine = RGBColor(MPL_SPINE.0, MPL_SPINE.1, MPL_SPINE.2);
+    let theme = figure.theme.style();
+    let x_count = tick_mark_count(panel.hide_x_ticks, panel.ticks_x.as_ref(), ticks.x.count);
+    let y_count = tick_mark_count(panel.hide_y_ticks, panel.ticks_y.as_ref(), ticks.y.count);
+    let x_coord = AxisCoord::new(xmin..xmax, ticks.x.positions.take());
+    let y_coord = AxisCoord::new(ymin..ymax, ticks.y.positions.take());
+    let tick_font = (MPL_FONT, tick_px as i32).into_font();
+    let x_ticks = measure_ticks(&x_coord, &ticks.x, x_count, &tick_font);
+    let y_ticks = measure_ticks(&y_coord, &ticks.y, y_count, &tick_font);
 
     // Cap label gutters so multi-panel + large fonts keep a usable axes region
     // (matplotlib tight_layout does this globally; we approximate per cell).
     let max_left = (area_width_px as f64 * 0.28).round().max(24.0) as u32;
     let max_bottom = (area_height_px as f64 * 0.42).round().max(24.0) as u32;
     let max_title = (area_height_px as f64 * 0.18).round().max(12.0) as i32;
-    let mut label_left = label_area_left_px(figure.tick_fontsize, figure.dpi).min(max_left);
+    let mut label_left = label_area_left_px(figure.tick_fontsize, figure.dpi);
+    if let Some(max_width) = y_ticks.iter().map(|tick| tick.width).max() {
+        let caption_width = if panel.ylabel.is_some() {
+            label_px
+        } else {
+            0.0
+        };
+        let needed = max_width as f64 + (tick_mark * 2) as f64 + caption_width;
+        label_left = label_left.max(needed.ceil() as u32);
+    }
+    label_left = label_left.min(max_left);
     let mut label_bottom =
         label_area_bottom_px(figure.label_fontsize, figure.tick_fontsize, figure.dpi);
-    // Rotated category labels need extra bottom gutter for the projected text box.
-    if let Some(deg) = panel.x_tick_label_rotation.degrees() {
-        let max_chars = panel
-            .ticks_x
-            .as_ref()
-            .map(|ticks| {
-                ticks
-                    .labels()
-                    .iter()
-                    .map(|label| label.chars().filter(|c| *c != '\n').count())
-                    .max()
-                    .unwrap_or(8)
+    let rotation = panel.x_tick_label_rotation;
+    if let Some(degrees) = rotation.degrees() {
+        let rad = f64::from(degrees).to_radians();
+        let rotated_height = x_ticks
+            .iter()
+            .map(|tick| {
+                f64::from(tick.width) * rad.sin().abs() + f64::from(tick.height) * rad.cos().abs()
             })
-            .unwrap_or(10);
-        let text_w = tick_px * max_chars as f64 * 0.58;
-        let text_h = tick_px;
-        let rad = (deg as f64).abs().to_radians();
-        // Axis-aligned bounding box of a rotated rectangle.
-        let rotated_h = (text_w * rad.sin()
-            + text_h * rad.cos()
-            + pt_to_px(figure.label_fontsize, figure.dpi) * 1.2
-            + tick_mark as f64 * 2.0)
-            .round() as u32;
-        label_bottom = label_bottom.max(rotated_h);
+            .fold(0.0, f64::max);
+        let needed = rotated_height + label_px * 1.2 + f64::from(tick_mark * 2);
+        label_bottom = label_bottom.max(needed.ceil() as u32);
     }
     let mut label_bottom = label_bottom.min(max_bottom);
     // Outer chart margin: keep small so gutters dominate spacing, not double-padding.
@@ -222,22 +231,39 @@ fn draw_panel_in_area<DB: DrawingBackend>(
     // (that centers on the full panel cell, including y-tick gutters).
     let has_title = panel.title.as_ref().is_some_and(|title| !title.is_empty());
     let title_band = if has_title {
-        title_pad_px(figure.title_fontsize, figure.dpi).min(max_title)
+        title_pad_px(figure.title_fontsize, theme.title_pad, figure.dpi).min(max_title)
     } else {
         0
     };
-    // Legend sits above the title, outside the axes, so it cannot cover a curve.
+    // Use the available axes width to reserve space for an outside-top legend.
     let legend_entries = if panel.show_legend {
         collect_entries(&panel.series)
     } else {
         Vec::new()
     };
-    let legend_width = (area_width_px as i32 - label_left as i32 - chart_margin * 2).max(1);
+    let plot_width = plot_area.dim_in_pixel().0 as i32;
+    let initial_axes_width = (plot_width - label_left as i32 - margin_left - tight_margin).max(1);
+    let right_overhang = x_ticks
+        .iter()
+        .map(|tick| {
+            let position = x_coord.map(&tick.value, (0, initial_axes_width - 1));
+            position + tick.x_offsets(rotation).1 - initial_axes_width + tight_margin
+        })
+        .max()
+        .unwrap_or(0)
+        .clamp(0, plot_width / 5);
+    let margin_right = tight_margin + right_overhang;
+    let legend_width = (initial_axes_width - right_overhang).max(1);
     let is_outside_top = panel.legend_style.loc == crate::panel::LegendLoc::OutsideTop;
     let legend_gap = if legend_entries.is_empty() || !is_outside_top {
         0
     } else {
-        legend_reserve_px(legend_width, tick_px as i32, &legend_entries)
+        legend_reserve_px(
+            legend_width,
+            tick_px as i32,
+            &legend_entries,
+            &panel.legend_style,
+        )
     };
 
     let margin_top = if has_title || legend_gap > 0 {
@@ -245,46 +271,56 @@ fn draw_panel_in_area<DB: DrawingBackend>(
     } else {
         tight_margin
     };
-    // No right-hand tick labels. A full margin here opens a gap before an
-    // attached right-hand histogram.
-    let margin_right = tight_margin;
+    let top_gutter = margin_top + title_band + legend_gap;
+    if plot_width <= margin_left + margin_right + label_left as i32
+        || area_height_px as i32 <= top_gutter + margin_bottom + label_bottom as i32
+    {
+        return Err("subplot is too small for its labels and legend");
+    }
     let mut chart = ChartBuilder::on(&plot_area)
-        .margin_top(margin_top + title_band + legend_gap)
+        .margin_top(top_gutter)
         .margin_bottom(margin_bottom)
         .margin_left(margin_left)
         .margin_right(margin_right)
         .set_label_area_size(LabelAreaPosition::Left, label_left)
         .set_label_area_size(LabelAreaPosition::Bottom, label_bottom)
-        .build_cartesian_2d(xmin..xmax, ymin..ymax)
+        .build_cartesian_2d(x_coord, y_coord)
         .map_err(|_| "failed to build chart")?;
+    if theme.axes != theme.paper {
+        chart
+            .plotting_area()
+            .strip_coord_spec()
+            .fill(&theme.axes.to_rgba())
+            .map_err(|_| "failed to color axes background")?;
+    }
 
-    let x_label_map = ticks.x_label_map.clone();
-    let y_label_map = ticks.y_label_map.clone();
-    let x_scale = scales.x;
-    let y_scale = scales.y;
-    let custom_x = ticks.custom_x;
-    let custom_y = ticks.custom_y;
-    let x_tick_format = ticks.x_tick_format;
-    let y_tick_format = ticks.y_tick_format;
-    // Arbitrary-angle labels are drawn after the mesh (plotters only does 90°).
-    let custom_x_rotation = panel.x_tick_label_rotation.needs_custom_draw();
-    let x_formatter = move |value: &f64| {
+    let min_gap = (tick_px * 0.25).ceil() as i32;
+    let x_labels = spaced_labels(&x_ticks, min_gap, |tick| {
+        let (position, _) = chart.backend_coord(&(tick.value, ymin));
+        let (left, right) = tick.x_offsets(rotation);
+        (position + left, position + right)
+    });
+    let y_labels = spaced_labels(&y_ticks, min_gap, |tick| {
+        let (_, position) = chart.backend_coord(&(xmin, tick.value));
+        (position - tick.height / 2, position + tick.height / 2)
+    });
+    let custom_x_rotation = rotation.needs_custom_draw();
+    let x_formatter = |value: &f64| {
         if custom_x_rotation {
-            // Keep tick marks; suppress plotters' horizontal/90° text.
             return String::new();
         }
-        let key = (value * 1000.0).round() as i64;
-        if let Some(label) = x_label_map.get(&key) {
-            return label.clone();
-        }
-        format_axis_tick(x_scale, custom_x, *value, x_tick_format)
+        x_labels
+            .get(&value.to_bits())
+            .copied()
+            .unwrap_or_default()
+            .to_owned()
     };
-    let y_formatter = move |value: &f64| {
-        let key = (value * 1000.0).round() as i64;
-        if let Some(label) = y_label_map.get(&key) {
-            return label.clone();
-        }
-        format_axis_tick(y_scale, custom_y, *value, y_tick_format)
+    let y_formatter = |value: &f64| {
+        y_labels
+            .get(&value.to_bits())
+            .copied()
+            .unwrap_or_default()
+            .to_owned()
     };
 
     // Plotters only emits tick *labels* when axes are enabled (mesh.rs:
@@ -295,57 +331,46 @@ fn draw_panel_in_area<DB: DrawingBackend>(
     // the box is closed and series cannot erase those edges — without
     // re-stroking left/bottom (that made them look thicker).
     let axis_style = ShapeStyle {
-        color: spine.to_rgba(),
+        color: theme.spine.to_rgba(),
         filled: false,
-        stroke_width: stroke_width_px(MPL_AXES_LINE_WIDTH, figure.dpi),
+        stroke_width: stroke_width_px(theme.spine_width, figure.dpi),
     };
-    let x_tick_style = x_tick_text_style(tick_px, panel.x_tick_label_rotation);
-    let y_tick_style = TextStyle::from((MPL_FONT, tick_px as i32).into_font());
+    let x_tick_style = x_tick_text_style(tick_px, panel.x_tick_label_rotation, theme);
+    let text_color = theme.text.to_rgba();
+    let y_tick_style = (MPL_FONT, tick_px as i32).into_font().color(&text_color);
     let mut mesh = chart.configure_mesh();
     mesh.x_desc(panel.xlabel.as_deref().unwrap_or(""))
         .y_desc(panel.ylabel.as_deref().unwrap_or(""))
-        .axis_desc_style((MPL_FONT, label_px as i32))
+        .axis_desc_style((MPL_FONT, label_px as i32).into_font().color(&text_color))
         .x_label_style(x_tick_style)
         .y_label_style(y_tick_style)
         .axis_style(axis_style)
         .set_all_tick_mark_size(tick_mark)
-        .x_labels(tick_mark_count(
-            panel.hide_x_ticks,
-            panel.ticks_x.as_ref(),
-            ticks.x_count,
-        ))
-        .y_labels(tick_mark_count(
-            panel.hide_y_ticks,
-            panel.ticks_y.as_ref(),
-            ticks.y_count,
-        ))
+        .x_labels(x_count)
+        .y_labels(y_count)
         .x_label_formatter(&x_formatter)
         .y_label_formatter(&y_formatter);
 
-    if panel.show_grid {
-        if let Some(gs) = panel.grid_style {
-            if gs.color.is_some() || (gs.width - 0.8).abs() > 1e-6 || (gs.alpha - 1.0).abs() > 1e-6
-            {
-                let base = gs
-                    .color
-                    .unwrap_or(crate::color::Color::rgb(MPL_GRID.0, MPL_GRID.1, MPL_GRID.2));
-                let alpha = (base.a as f64 / 255.0) * gs.alpha.clamp(0.0, 1.0);
-                let style = ShapeStyle {
-                    color: RGBAColor(base.r, base.g, base.b, alpha),
-                    filled: false,
-                    stroke_width: stroke_width_px(gs.width, figure.dpi),
-                };
-                mesh.light_line_style(style);
-                mesh.bold_line_style(style);
+    if let Some(grid) = panel.grid_style {
+        let color = grid
+            .color
+            .unwrap_or(theme.grid)
+            .to_rgba()
+            .mix(grid.alpha.clamp(0.0, 1.0));
+        let style = ShapeStyle {
+            color,
+            filled: false,
+            stroke_width: if grid == crate::panel::GridStyle::default() {
+                1
             } else {
-                let grid = RGBColor(MPL_GRID.0, MPL_GRID.1, MPL_GRID.2);
-                mesh.light_line_style(grid);
-                mesh.bold_line_style(grid);
-            }
+                stroke_width_px(grid.width, figure.dpi)
+            },
+        };
+        mesh.bold_line_style(style);
+        if figure.theme == Theme::Technical {
+            mesh.light_line_style(TRANSPARENT);
         } else {
-            let grid = RGBColor(MPL_GRID.0, MPL_GRID.1, MPL_GRID.2);
-            mesh.light_line_style(grid);
-            mesh.bold_line_style(grid);
+            mesh.light_line_style(style);
         }
     } else {
         mesh.disable_mesh();
@@ -355,7 +380,15 @@ fn draw_panel_in_area<DB: DrawingBackend>(
 
     if custom_x_rotation {
         if let Some(deg) = panel.x_tick_label_rotation.degrees() {
-            draw_angled_x_tick_labels(&chart, panel, deg as f64, tick_px, ymin, tick_mark)?;
+            draw_angled_x_tick_labels(
+                &chart,
+                &x_labels,
+                deg as f64,
+                &tick_font,
+                ymin,
+                tick_mark,
+                &theme.text.to_rgb(),
+            )?;
         }
     }
 
@@ -381,7 +414,16 @@ fn draw_panel_in_area<DB: DrawingBackend>(
 
     // Close the box (top + right). Left/bottom already stroked by mesh with
     // the same axis_style — redrawing them would double the weight.
-    draw_open_spines(&mut chart, xmin, xmax, ymin, ymax, spine, panel.spines, figure.dpi)?;
+    draw_open_spines(
+        &mut chart,
+        xmin,
+        xmax,
+        ymin,
+        ymax,
+        theme,
+        panel.spines,
+        figure.dpi,
+    )?;
 
     if let Some((normalize, colormap)) = colorbar {
         if bar_px > 0 {
@@ -404,22 +446,104 @@ fn draw_panel_in_area<DB: DrawingBackend>(
             &legend_entries,
             tick_px as i32,
             figure.dpi,
-            chart_margin + label_left as i32,
-            chart_margin + title_band + legend_gap,
+            margin_left + label_left as i32,
+            top_gutter,
             axes_w as i32,
             axes_h as i32,
             title_band,
             &panel.legend_style,
+            theme,
         )?;
     }
 
     // Axes title after geometry is known so we can center on the plot box
     // (matplotlib transAxes x=0.5), not the full panel including tick gutters.
     if let Some(title) = panel.title.as_deref().filter(|t| !t.is_empty()) {
-        draw_axes_title(&chart, title, title_px, figure.dpi)?;
+        draw_axes_title(&chart, title, title_px, figure.dpi, theme)?;
     }
 
     Ok(())
+}
+
+struct MeasuredTick {
+    value: f64,
+    label: String,
+    width: i32,
+    height: i32,
+}
+
+impl MeasuredTick {
+    fn x_offsets(&self, rotation: TickLabelRotation) -> (i32, i32) {
+        let (w, h) = (self.width, self.height);
+        if rotation.needs_custom_draw() {
+            let rad = f64::from(rotation.degrees().unwrap_or_default()).to_radians();
+            // The rotated label starts at a top-right anchor.
+            let (x, y) = (-f64::from(w) * rad.cos(), -f64::from(h) * rad.sin());
+            (
+                (x.min(0.0) + y.min(0.0)).floor() as i32,
+                (x.max(0.0) + y.max(0.0)).ceil() as i32,
+            )
+        } else if rotation
+            .degrees()
+            .is_some_and(|angle| angle.rem_euclid(180) == 90)
+        {
+            (-h, h)
+        } else {
+            (-w / 2, (w + 1) / 2)
+        }
+    }
+}
+
+fn measure_ticks(
+    coord: &AxisCoord,
+    ticks: &AxisTicks,
+    count: usize,
+    font: &FontDesc<'_>,
+) -> Vec<MeasuredTick> {
+    coord
+        .key_points(BoldPoints(count))
+        .into_iter()
+        .filter_map(|value| {
+            let label = ticks.label(value);
+            if label.trim().is_empty() {
+                return None;
+            }
+            let (width, height) = font.layout_box(&label).map_or_else(
+                |_| {
+                    (
+                        (font.get_size() * 0.6 * label.chars().count() as f64).ceil() as i32,
+                        font.get_size().ceil() as i32,
+                    )
+                },
+                |((left, top), (right, bottom))| (right - left, bottom - top),
+            );
+            Some(MeasuredTick {
+                value,
+                label,
+                width,
+                height,
+            })
+        })
+        .collect()
+}
+
+/// Cull overlapping text while keeping the tick marks and grid lines in place.
+fn spaced_labels(
+    ticks: &[MeasuredTick],
+    gap: i32,
+    bounds: impl Fn(&MeasuredTick) -> (i32, i32),
+) -> BTreeMap<u64, &str> {
+    let mut measured: Vec<_> = ticks.iter().map(|tick| (bounds(tick), tick)).collect();
+    measured.sort_by_key(|((start, _), _)| *start);
+    let mut last_end = i32::MIN;
+    let mut labels = BTreeMap::new();
+    for ((start, end), tick) in measured {
+        if start >= last_end.saturating_add(gap) {
+            labels.insert(tick.value.to_bits(), tick.label.as_str());
+            last_end = end;
+        }
+    }
+    labels
 }
 
 /// Draw the panel title centered on the Axes box (matplotlib default).
@@ -434,19 +558,22 @@ fn draw_axes_title<DB: DrawingBackend>(
     title: &str,
     title_px: f64,
     dpi: u32,
+    theme: &ThemeStyle,
 ) -> Result<(), &'static str> {
     let plot = chart.plotting_area().strip_coord_spec();
     let (plot_w, _) = plot.dim_in_pixel();
     if plot_w == 0 {
         return Ok(());
     }
-    let pad_px = pt_to_px(MPL_TITLE_PAD, dpi).round().max(1.0) as i32;
+    let pad_px = pt_to_px(theme.title_pad, dpi).round().max(1.0) as i32;
     // Local: (0,0) is the top-left of the Axes box. y increases downward, so
     // above the top spine is negative y. Center x = half the plot width.
     // VPos::Bottom ≈ matplotlib verticalalignment='baseline' at the anchor.
     let cx = plot_w as i32 / 2;
     let cy = -pad_px;
-    let style = TextStyle::from((MPL_FONT, title_px as i32).into_font())
+    let style = (MPL_FONT, title_px as i32, theme.title_font)
+        .into_font()
+        .color(&theme.spine.to_rgba())
         .pos(Pos::new(HPos::Center, VPos::Bottom));
     plot.draw_text(title, &style, (cx, cy))
         .map_err(|_| "failed to draw axes title")?;
@@ -464,7 +591,10 @@ fn draw_colorbar_in_area<DB: DrawingBackend>(
 ) -> Result<(), &'static str> {
     let mut chart = ChartBuilder::on(area)
         .margin(2)
-        .build_cartesian_2d(0.0..1.0, ymin..ymax)
+        .build_cartesian_2d(
+            AxisCoord::new(0.0..1.0, None),
+            AxisCoord::new(ymin..ymax, None),
+        )
         .map_err(|_| "failed to build colorbar chart")?;
     draw_colorbar(&mut chart, normalize, colormap, 0.0, 1.0, ymin, ymax, dpi)?;
     let _ = tick_px;
@@ -478,11 +608,14 @@ fn draw_open_spines<DB: DrawingBackend>(
     xmax: f64,
     ymin: f64,
     ymax: f64,
-    spine: RGBColor,
+    theme: &ThemeStyle,
     spines: crate::panel::SpinesStyle,
     dpi: u32,
 ) -> Result<(), &'static str> {
-    let style = spine.stroke_width(stroke_width_px(MPL_AXES_LINE_WIDTH, dpi));
+    let style = theme
+        .spine
+        .to_rgba()
+        .stroke_width(stroke_width_px(theme.spine_width, dpi));
     let mut paths = Vec::new();
     if spines.top {
         paths.push(PathElement::new(vec![(xmin, ymax), (xmax, ymax)], style));
@@ -497,25 +630,31 @@ fn draw_open_spines<DB: DrawingBackend>(
     }
     if !spines.left {
         let bg_style = ShapeStyle {
-            color: RGBAColor(255, 255, 255, 1.0),
+            color: theme.axes.to_rgba(),
             filled: false,
-            stroke_width: stroke_width_px(MPL_AXES_LINE_WIDTH + 1.0, dpi),
+            stroke_width: stroke_width_px(theme.spine_width + 1.0, dpi),
         };
         let _ = chart.draw_series([PathElement::new(vec![(xmin, ymin), (xmin, ymax)], bg_style)]);
     }
     if !spines.bottom {
         let bg_style = ShapeStyle {
-            color: RGBAColor(255, 255, 255, 1.0),
+            color: theme.axes.to_rgba(),
             filled: false,
-            stroke_width: stroke_width_px(MPL_AXES_LINE_WIDTH + 1.0, dpi),
+            stroke_width: stroke_width_px(theme.spine_width + 1.0, dpi),
         };
         let _ = chart.draw_series([PathElement::new(vec![(xmin, ymin), (xmax, ymin)], bg_style)]);
     }
     Ok(())
 }
 
-fn x_tick_text_style(tick_px: f64, rotation: TickLabelRotation) -> TextStyle<'static> {
-    let base = TextStyle::from((MPL_FONT, tick_px as i32).into_font());
+fn x_tick_text_style(
+    tick_px: f64,
+    rotation: TickLabelRotation,
+    theme: &ThemeStyle,
+) -> TextStyle<'static> {
+    let base = (MPL_FONT, tick_px as i32)
+        .into_font()
+        .color(&theme.text.to_rgba());
     match rotation {
         TickLabelRotation::None => base,
         // Bottom-axis labels reading upward (standard for crowded categories).
@@ -547,33 +686,26 @@ fn x_tick_text_style(tick_px: f64, rotation: TickLabelRotation) -> TextStyle<'st
 /// angles (e.g. −30°) hang below the axis like Observable Plot `tickRotate`.
 fn draw_angled_x_tick_labels<DB: DrawingBackend>(
     chart: &Chart<'_, DB>,
-    panel: &CompiledPanel,
+    labels: &BTreeMap<u64, &str>,
     angle_deg: f64,
-    tick_px: f64,
+    font: &FontDesc<'_>,
     ymin: f64,
     tick_mark: i32,
+    color: &RGBColor,
 ) -> Result<(), &'static str> {
-    let Some(tick_labels) = panel.ticks_x.as_ref() else {
-        return Ok(());
-    };
-    let font: FontDesc<'static> = (MPL_FONT, tick_px as i32).into_font();
-    let color = RGBColor(0, 0, 0);
     // Same clearance as plotters' `label_dist = tick_size.abs() * 2`.
     let label_dist = tick_mark.abs() * 2;
     // Screen pixel space so we can paint into the bottom gutter below the axes.
     let screen = chart.plotting_area().use_screen_coord();
 
-    for (value, label) in tick_labels.ticks().iter().zip(tick_labels.labels().iter()) {
-        if label.is_empty() {
-            continue;
-        }
-        let (gx, gy) = chart.backend_coord(&(*value, ymin));
+    for (&value, &label) in labels {
+        let (gx, gy) = chart.backend_coord(&(f64::from_bits(value), ymin));
         let anchor = (gx, gy + label_dist);
         draw_text_rotated(
             &screen,
             label,
-            &font,
-            &color,
+            font,
+            color,
             anchor,
             angle_deg,
             HPos::Right,

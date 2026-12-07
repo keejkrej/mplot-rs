@@ -1,3 +1,4 @@
+mod axis;
 pub mod canvas;
 pub mod export;
 pub mod layout;

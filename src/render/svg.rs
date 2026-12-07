@@ -10,8 +10,6 @@ pub fn render_to_string(figure: &CompiledFigure) -> Result<String, &'static str>
     let mut svg = String::new();
     {
         let root = SVGBackend::with_string(&mut svg, (width_px, height_px)).into_drawing_area();
-        root.fill(&RGBColor(255, 255, 255))
-            .map_err(|_| "failed to initialize canvas")?;
         render_figure(figure, &root)?;
         root.present().map_err(|_| "failed to finalize figure")?;
     }

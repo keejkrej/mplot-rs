@@ -72,11 +72,34 @@ cargo run --example gallery
 
 ---
 
+## Technical theme
+
+Use `Figure::builder().theme(Theme::Technical)` for a schematic-style figure with
+cool paper (`#F4F7FA`), a lighter axes field (`#FBFDFF`), navy spines and titles
+(`#1B2A41`), slate lettering (`#41566E`), and a fine major grid
+(`#56718D` at 20% opacity). The theme uses compact DejaVu Sans labels and
+bold panel titles. `Theme::Matplotlib` is the default.
+
+Each panel starts its own `Color::TECHNICAL` cycle for series without an
+explicit color. The cycle runs cyan `#007C9A`, amber `#A86400`, vermilion
+`#BA3F2B`, teal `#007A64`, indigo `#4056A6`, olive `#64751D`,
+magenta `#9B426B`, and slate `#4D687C`. Set the same color on a trace and
+its band to pair them. Bands in this theme default to 24% opacity. Use
+`.x_tick_format(TickFormat::Integer)` or `.y_tick_format(TickFormat::Integer)`
+for whole-number ticks on linear count axes.
+
+Run `cargo run --example technical_schematic` to export the example as PNG,
+SVG, and PDF under the temporary directory at `mplot/technical`. Pass an
+output directory after `--` to write the files elsewhere.
+
+---
+
 ## API Overview
 
 | Type | Role |
 |------|------|
-| `Figure` / `FigureBuilder` | Root document; size, panels, export |
+| `Figure` / `FigureBuilder` | Root document, size, panels, export |
+| `Theme` | Figure-wide styling defaults (`Matplotlib` or `Technical`) |
 | `PanelBuilder` | One subplot: add series (`line`, `scatter`, `errorbar`, `step`, `stem`, `stackplot`, `stairs`, `quiver`, `pie`, `hist2d`, `hlines`, `vlines`, `eventplot`, `boxplot`, `violinplot`, `bar`, `barh`, `histogram`, `fill_between`, `fill_betweenx`, `image`, `contour`, `annotate`, `axline`, `axhline`, `axvline`, `axhspan`, `axvspan`) + attach `AxesStyle` |
 | `Series` | Enum of plot kinds (`Line`, `Scatter`, `ErrorBar`, `Step`, `Stem`, `Stackplot`, `Stairs`, `Quiver`, `Pie`, `Hist2D`, `HLines`, `VLines`, `EventPlot`, `Boxplot`, `Violin`, `Bar`, `BarH`, `Annotation`, …) |
 | `LineStyle`, `ScatterStyle`, `StemStyle`, `StackplotStyle`, `StairsStyle`, `QuiverStyle`, `PieStyle`, `Hist2DStyle`, `EventplotStyle`, `BboxStyle`, … | Per-series styling |
@@ -103,7 +126,7 @@ Import everything common via `use mplot::prelude::*;`.
 - **Comprehensive series**: Line, scatter (variable sizes & colormapped values), error bars (with caps), stem plots (vertical and horizontal), stacked area plots (`stackplot`), step curves, stairs plots, 2D vector fields (`quiver`), pie charts (with explosion and autopct), 2D histograms (`hist2d`), horizontal and vertical line segments (`hlines`, `vlines`), event/raster plots (`eventplot`), vertical/horizontal stacked bars (`bottom` and `left`), bar error bars (`yerr` and `xerr`), histograms, shaded regions (`fill_between`, `fill_betweenx`, `axhspan`, `axvspan`), annotations with callout arrows and bounding boxes (`annotate`, `BboxStyle`), reference lines (`axline`, `axhline`, `axvline`), boxplots, violin plots (KDE density, medians, extrema), heatmaps (`image`), and contour lines
 - **Axes spine control**: Visibility & styling (`AxesStyle::despine()` to hide top/right spines, or `spines_visible(top, right, bottom, left)`)
 - **Legends**: Placement (`LegendLoc::UpperRight`, `LowerLeft`, `Center`, etc.), `ncols`, `title`, and `frameon`
-- **Tick formatting**: `TickFormat::Percent`, `TickFormat::Engineering`, scientific, custom closures
+- **Tick formatting**: Integer, percent, engineering, scientific, and explicit labels
 - **Inverted axes**: Reverse ranges (`invert_x(true)`, `invert_y(true)`, or `y_range(max, min)`)
 - **Grid styling**: `GridStyle::new().color(...).width(...).alpha(...)`
 - **Export formats**: High-resolution PNG, SVG vector graphics, and vector PDF (`figure.save("out.pdf", …)`)

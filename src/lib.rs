@@ -52,6 +52,7 @@ mod panel;
 mod render;
 mod scale;
 mod series;
+mod theme;
 mod ticker;
 
 pub mod prelude {
@@ -71,6 +72,7 @@ pub mod prelude {
         QuiverStyle, Scale, ScatterStyle, Series, StackplotStyle, StairsStyle, StemStyle,
         StepStyle, StepWhere, TextStyle, VerticalAlignment, ViolinStyle,
     };
+    pub use crate::theme::Theme;
 }
 
 pub use as_vector::*;
@@ -80,3 +82,4 @@ pub use error::*;
 pub use figure::*;
 pub use panel::*;
 pub use series::*;
+pub use theme::Theme;

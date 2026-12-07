@@ -7,7 +7,7 @@ use crate::render::scene::box_positions;
 use crate::scale::AxisScale;
 use crate::series::EventplotOrientation;
 use crate::ticker::{
-    format_linear, format_log_axis_coord, format_log_data, format_scientific, linear_ticks,
+    format_linear, format_log_axis_coord, format_scientific, integer_ticks, linear_ticks,
     log_ticks_data,
 };
 
@@ -45,17 +45,38 @@ impl PanelScales {
     }
 }
 
-/// Tick mesh configuration for plotters.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug)]
 pub struct TickPlan {
-    pub x_count: usize,
-    pub y_count: usize,
-    pub x_label_map: HashMap<i64, String>,
-    pub y_label_map: HashMap<i64, String>,
-    pub custom_x: bool,
-    pub custom_y: bool,
-    pub x_tick_format: TickFormat,
-    pub y_tick_format: TickFormat,
+    pub x: AxisTicks,
+    pub y: AxisTicks,
+}
+
+#[derive(Debug)]
+pub struct AxisTicks {
+    pub count: usize,
+    pub positions: Option<Vec<f64>>,
+    labels: Option<HashMap<u64, String>>,
+    scale: AxisScale,
+    format: TickFormat,
+}
+
+impl AxisTicks {
+    pub fn label(&self, value: f64) -> String {
+        if let Some(labels) = &self.labels {
+            return labels.get(&value.to_bits()).cloned().unwrap_or_default();
+        }
+        if self.scale.is_log() {
+            return format_log_axis_coord(value);
+        }
+        match self.format {
+            TickFormat::Auto => format_linear(value),
+            TickFormat::Integer if value == 0.0 => "0".to_string(),
+            TickFormat::Integer => format!("{value:.0}"),
+            TickFormat::Scientific => format_scientific(value),
+            TickFormat::Percent => crate::ticker::format_percent(value),
+            TickFormat::Engineering => crate::ticker::format_eng(value),
+        }
+    }
 }
 
 pub fn data_bounds(panel: &CompiledPanel) -> DataBounds {
@@ -691,112 +712,74 @@ pub fn view_limits(panel: &CompiledPanel, data: DataBounds) -> ViewLimits {
 }
 
 pub fn tick_plan(panel: &CompiledPanel, view: ViewLimits) -> TickPlan {
-    let x_scale = AxisScale::from_log_flag(panel.log_x);
-    let y_scale = AxisScale::from_log_flag(panel.log_y);
-    let (x0, x1) = view.x;
-    let (y0, y1) = view.y;
-    let xmin = x0.min(x1);
-    let xmax = x0.max(x1);
-    let ymin = y0.min(y1);
-    let ymax = y0.max(y1);
-
-    let (x_count, x_label_map, custom_x) = axis_ticks(
-        panel.ticks_x.as_ref(),
-        x_scale,
-        xmin,
-        xmax,
-        panel.x_tick_format,
-    );
-    let (y_count, y_label_map, custom_y) = axis_ticks(
-        panel.ticks_y.as_ref(),
-        y_scale,
-        ymin,
-        ymax,
-        panel.y_tick_format,
-    );
-
     TickPlan {
-        x_count,
-        y_count,
-        x_label_map,
-        y_label_map,
-        custom_x,
-        custom_y,
-        x_tick_format: panel.x_tick_format,
-        y_tick_format: panel.y_tick_format,
+        x: axis_ticks(
+            panel.ticks_x.as_ref(),
+            AxisScale::from_log_flag(panel.log_x),
+            view.x,
+            panel.x_tick_format,
+        ),
+        y: axis_ticks(
+            panel.ticks_y.as_ref(),
+            AxisScale::from_log_flag(panel.log_y),
+            view.y,
+            panel.y_tick_format,
+        ),
     }
 }
 
 fn axis_ticks(
     custom: Option<&TickLabels>,
     scale: AxisScale,
-    axis_min: f64,
-    axis_max: f64,
+    (start, end): (f64, f64),
     format: TickFormat,
-) -> (usize, HashMap<i64, String>, bool) {
+) -> AxisTicks {
+    let min = start.min(end);
+    let max = start.max(end);
+    let mut plan = AxisTicks {
+        count: 0,
+        positions: None,
+        labels: None,
+        scale,
+        format,
+    };
     if let Some(custom) = custom {
-        let map = custom
-            .ticks()
-            .iter()
-            .zip(custom.labels().iter())
-            .map(|(tick, label)| {
-                let axis = scale.data_to_axis(*tick);
-                ((axis * 1000.0).round() as i64, label.replace("\\n", "\n"))
-            })
-            .collect();
-        return (custom.ticks().len().max(1), map, true);
-    }
-
-    if scale.is_log() {
-        let data_min = scale.axis_to_data(axis_min);
-        let data_max = scale.axis_to_data(axis_max);
-        let data_ticks = log_ticks_data(data_min, data_max);
-        let map = data_ticks
-            .iter()
-            .map(|tick| {
-                let axis = scale.data_to_axis(*tick);
-                ((axis * 1000.0).round() as i64, format_log_data(*tick))
-            })
-            .collect();
-        return (data_ticks.len().max(1), map, false);
-    }
-
-    let ticks = linear_ticks(axis_min, axis_max, 6);
-    let map = ticks
-        .iter()
-        .map(|tick| {
-            (
-                (*tick * 1000.0).round() as i64,
-                format_tick_value(*tick, format),
-            )
-        })
-        .collect();
-    (ticks.len().max(1), map, false)
-}
-
-fn format_tick_value(value: f64, format: TickFormat) -> String {
-    match format {
-        TickFormat::Auto => format_linear(value),
-        TickFormat::Scientific => format_scientific(value),
-        TickFormat::Percent => crate::ticker::format_percent(value),
-        TickFormat::Engineering => crate::ticker::format_eng(value),
-    }
-}
-
-pub fn format_axis_tick(
-    scale: AxisScale,
-    custom: bool,
-    axis_value: f64,
-    format: TickFormat,
-) -> String {
-    if custom {
-        return String::new();
-    }
-    if scale.is_log() {
-        format_log_axis_coord(axis_value)
+        let mut positions = Vec::new();
+        let mut labels = HashMap::new();
+        for (&tick, label) in custom.ticks().iter().zip(custom.labels()) {
+            if !scale.usable(tick) {
+                continue;
+            }
+            let axis = scale.data_to_axis(tick);
+            if (min..=max).contains(&axis)
+                && labels
+                    .insert(
+                        axis.to_bits(),
+                        label.replace(
+                            "\n", "
+",
+                        ),
+                    )
+                    .is_none()
+            {
+                positions.push(axis);
+            }
+        }
+        plan.count = positions.len();
+        plan.positions = Some(positions);
+        plan.labels = Some(labels);
+    } else if scale.is_log() {
+        plan.count = log_ticks_data(scale.axis_to_data(min), scale.axis_to_data(max))
+            .len()
+            .max(1);
+    } else if format == TickFormat::Integer {
+        let positions = integer_ticks(min, max, 6);
+        plan.count = positions.len();
+        plan.positions = Some(positions);
     } else {
-        format_tick_value(axis_value, format)
+        plan.count = linear_ticks(min, max, 6).len().max(1);
     }
+    plan
 }
 
 fn histogram_bounds(data: &[f64], bins: usize) -> Option<((f64, f64), f64)> {
@@ -850,7 +833,6 @@ mod tests {
             log_x,
             log_y,
             hide_axes: false,
-            show_grid: false,
             grid_style: None,
             ticks_x: None,
             ticks_y: None,
@@ -892,8 +874,8 @@ mod tests {
         let data = data_bounds(&panel);
         let view = view_limits(&panel, data);
         let plan = tick_plan(&panel, view);
-        assert!(plan.y_count >= 2);
-        assert!(!plan.custom_y);
+        assert!(plan.y.count >= 2);
+        assert!(plan.y.positions.is_none());
     }
 
     #[test]
@@ -902,8 +884,8 @@ mod tests {
         let data = data_bounds(&panel);
         let view = view_limits(&panel, data);
         let plan = tick_plan(&panel, view);
-        assert!(plan.x_count >= 2);
-        assert!(!plan.custom_x);
+        assert!(plan.x.count >= 2);
+        assert!(plan.x.positions.is_none());
     }
 
     #[test]

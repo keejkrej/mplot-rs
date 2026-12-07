@@ -221,6 +221,8 @@ pub enum TickFormat {
     /// Compact plain numbers (`format_linear`).
     #[default]
     Auto,
+    /// Whole-number ticks on linear axes, for counts.
+    Integer,
     /// Scientific notation (`1.5e6`).
     Scientific,
     /// Percentage format (`25%`).
@@ -486,10 +488,6 @@ impl AxesStyle {
 
     pub(crate) fn grid_style_value(&self) -> Option<GridStyle> {
         self.grid
-    }
-
-    pub(crate) fn grid_value(&self) -> bool {
-        self.grid.map(|g| g.show).unwrap_or(false)
     }
 
     pub(crate) fn hide_value(&self) -> bool {

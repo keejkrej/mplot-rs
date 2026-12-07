@@ -9,19 +9,7 @@ pub fn linear_ticks(min: f64, max: f64, max_ticks: usize) -> Vec<f64> {
         return vec![min];
     }
 
-    let raw_step = span / max_ticks as f64;
-    let magnitude = 10f64.powf(raw_step.log10().floor());
-    let normalized = raw_step / magnitude;
-    let step = if normalized <= 1.0 {
-        magnitude
-    } else if normalized <= 2.0 {
-        2.0 * magnitude
-    } else if normalized <= 5.0 {
-        5.0 * magnitude
-    } else {
-        10.0 * magnitude
-    };
-
+    let step = nice_step(span / max_ticks as f64);
     let start = (min / step).ceil() * step;
     let mut ticks = Vec::new();
     let mut value = start;
@@ -40,6 +28,44 @@ pub fn linear_ticks(min: f64, max: f64, max_ticks: usize) -> Vec<f64> {
             ticks.push(trim_float(max));
         }
     }
+    ticks
+}
+
+fn nice_step(raw_step: f64) -> f64 {
+    let magnitude = 10f64.powf(raw_step.log10().floor());
+    let normalized = raw_step / magnitude;
+    if normalized <= 1.0 {
+        magnitude
+    } else if normalized <= 2.0 {
+        2.0 * magnitude
+    } else if normalized <= 5.0 {
+        5.0 * magnitude
+    } else {
+        10.0 * magnitude
+    }
+}
+
+pub fn integer_ticks(min: f64, max: f64, max_ticks: usize) -> Vec<f64> {
+    let lo = min.ceil();
+    let hi = max.floor();
+    if !lo.is_finite() || !hi.is_finite() || lo > hi {
+        return Vec::new();
+    }
+    if lo == hi {
+        return vec![lo];
+    }
+    let span = hi - lo;
+    if !span.is_finite() {
+        return vec![lo, 0.0, hi];
+    }
+    let step = nice_step(span / max_ticks.max(1) as f64).round().max(1.0);
+    let start = (lo / step).ceil() * step;
+    let mut ticks: Vec<_> = (0..=max_ticks)
+        .map(|index| start + index as f64 * step)
+        .take_while(|&value| value <= hi)
+        .filter(|&value| value >= lo)
+        .collect();
+    ticks.dedup();
     ticks
 }
 
@@ -191,6 +217,17 @@ fn trim_float(value: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn integer_ticks_stay_inside_fractional_bounds() {
+        assert_eq!(integer_ticks(-2.2, 2.8, 6), [-2.0, -1.0, 0.0, 1.0, 2.0]);
+        assert_eq!(integer_ticks(0.7, 1.3, 6), [1.0]);
+        assert!(integer_ticks(0.2, 0.8, 6).is_empty());
+        assert_eq!(
+            integer_ticks(400.0, 1600.0, 6),
+            [400.0, 600.0, 800.0, 1000.0, 1200.0, 1400.0, 1600.0]
+        );
+    }
 
     #[test]
     fn log_ticks_are_decades() {
