@@ -1,4 +1,3 @@
-use plotters::coord::types::RangedCoordf64;
 use plotters::element::{Circle, EmptyElement, PathElement, Polygon, Rectangle, Text};
 use plotters::prelude::*;
 use plotters::series::LineSeries as PlotLineSeries;
@@ -7,6 +6,8 @@ use plotters::style::{Color, RGBColor, ShapeStyle, TextStyle};
 
 use crate::axes::PanelScales;
 use crate::colormap::{Colormap, Normalize};
+use crate::constants::FIDELITY_DPI;
+use crate::render::axis::Chart;
 use crate::render::model::{
     AnnotationSeries, AxHLineSeries, AxHSpanSeries, AxLineSeries, AxVLineSeries, AxVSpanSeries,
     BarHSeries, BarSeries, BoxplotSeries, CompiledSeries, ContourSeries, ErrorBarSeries,
@@ -21,8 +22,7 @@ use crate::render::scene::{box_positions, box_stats, default_box_width, violin_s
 use crate::series::{
     EventplotOrientation, HorizontalAlignment, LineDash, Marker, StepWhere, VerticalAlignment,
 };
-
-type Chart<'a, DB> = ChartContext<'a, DB, Cartesian2d<RangedCoordf64, RangedCoordf64>>;
+use crate::theme::Theme;
 
 /// Axis-space rectangle used to clip series so artists cannot paint over spines.
 #[derive(Clone, Copy, Debug)]
@@ -51,10 +51,10 @@ pub fn draw_series<DB: DrawingBackend>(
         CompiledSeries::Bar(bar) => draw_bar(chart, bar, scales, dpi),
         CompiledSeries::BarH(barh) => draw_barh(chart, barh, scales, dpi),
         CompiledSeries::Histogram(hist) => draw_histogram(chart, hist, scales, dpi),
-        CompiledSeries::FillBetween(fill) => draw_fill_between(chart, fill, scales, dpi),
-        CompiledSeries::FillBetweenX(fill) => draw_fill_betweenx(chart, fill, scales, dpi),
+        CompiledSeries::FillBetween(fill) => draw_fill_between(chart, fill, scales, clip),
+        CompiledSeries::FillBetweenX(fill) => draw_fill_betweenx(chart, fill, scales, clip),
         CompiledSeries::Stem(stem) => draw_stem(chart, stem, scales, dpi, clip),
-        CompiledSeries::Stackplot(stack) => draw_stackplot(chart, stack, scales, dpi),
+        CompiledSeries::Stackplot(stack) => draw_stackplot(chart, stack, scales, clip),
         CompiledSeries::Stairs(stairs) => draw_stairs(chart, stairs, scales, dpi, clip),
         CompiledSeries::Quiver(quiver) => draw_quiver(chart, quiver, scales, dpi, clip),
         CompiledSeries::Pie(pie) => draw_pie(chart, pie, scales, tick_fontsize_px, dpi),
@@ -161,26 +161,34 @@ fn draw_curve<DB: DrawingBackend>(
         if segment.len() < 2 {
             continue;
         }
-        match curve.dash {
-            LineDash::Dashed => chart
-                .draw_series(DashedLineSeries::new(segment.clone(), 5, 5, style))
-                .map_err(|_| "failed to draw curve")?,
-            LineDash::DashDot => chart
-                .draw_series(DashedLineSeries::new(segment.clone(), 8, 4, style))
-                .map_err(|_| "failed to draw curve")?,
-            LineDash::Dotted => chart
-                .draw_series(DashedLineSeries::new(segment.clone(), 1, 3, style))
-                .map_err(|_| "failed to draw curve")?,
-            LineDash::Solid => chart
+        if let Some((on, off)) = dash_pattern_px(curve.dash, dpi) {
+            chart
+                .draw_series(DashedLineSeries::new(segment.clone(), on, off, style))
+                .map_err(|_| "failed to draw curve")?;
+        } else {
+            chart
                 .draw_series(PlotLineSeries::new(segment.clone(), style))
-                .map_err(|_| "failed to draw curve")?,
-        };
+                .map_err(|_| "failed to draw curve")?;
+        }
     }
     let markers: Vec<(f64, f64)> = points
         .into_iter()
         .filter(|(x, y)| point_in_clip(*x, *y, clip))
         .collect();
     draw_markers(chart, &markers, curve.marker, curve.color, dpi)
+}
+
+/// Keep the dash pattern at the same physical size at every export DPI.
+pub(crate) fn dash_pattern_px(dash: LineDash, dpi: u32) -> Option<(u32, u32)> {
+    let (on, off) = match dash {
+        LineDash::Solid => return None,
+        LineDash::Dashed => (5.0, 5.0),
+        LineDash::DashDot => (8.0, 4.0),
+        LineDash::Dotted => (1.0, 3.0),
+    };
+    let scale = f64::from(dpi) / f64::from(FIDELITY_DPI);
+    let pixels = |length: f64| (length * scale).round().max(1.0) as u32;
+    Some((pixels(on), pixels(off)))
 }
 
 fn point_in_clip(x: f64, y: f64, clip: ClipRect) -> bool {
@@ -557,8 +565,8 @@ fn draw_bar<DB: DrawingBackend>(
     dpi: u32,
 ) -> Result<(), &'static str> {
     let half = bar.width / 2.0;
-    let base_color = bar.color.with_alpha(bar.alpha);
-    let edge_color = bar.edge_color.map(|c| c.with_alpha(bar.alpha));
+    let base_color = bar.color;
+    let edge_color = bar.edge_color;
 
     for (i, (&x, &height)) in bar.x.iter().zip(bar.heights.iter()).enumerate() {
         let bottom = bar
@@ -673,7 +681,6 @@ fn draw_histogram<DB: DrawingBackend>(
     if counts.is_empty() {
         return Ok(());
     }
-    let rgb = hist.color.to_rgb();
     let edge = RGBColor(0, 0, 0);
     for (count, window) in counts.iter().zip(edges.windows(2)) {
         let x0 = window[0];
@@ -684,7 +691,7 @@ fn draw_histogram<DB: DrawingBackend>(
             .draw_series(std::iter::once(Rectangle::new(
                 [(x0, y0.min(y1)), (x1, y0.max(y1))],
                 ShapeStyle {
-                    color: rgb.to_rgba(),
+                    color: hist.color.to_rgba(),
                     filled: true,
                     stroke_width: stroke_width_px(1.0, dpi),
                 },
@@ -763,63 +770,115 @@ fn draw_fill_between<DB: DrawingBackend>(
     chart: &mut Chart<'_, DB>,
     fill: &FillBetweenSeries,
     scales: PanelScales,
-    _dpi: u32,
+    clip: ClipRect,
 ) -> Result<(), &'static str> {
-    if fill.x.len() != fill.y1.len() || fill.x.len() != fill.y2.len() || fill.x.is_empty() {
-        return Ok(());
-    }
-    let mut polygon = Vec::with_capacity(fill.x.len() * 2);
-    for (x, y) in fill.x.iter().zip(fill.y1.iter()) {
-        if scales.x.usable(*x) && scales.y.usable(*y) {
-            polygon.push(scales.map_xy(*x, *y));
-        }
-    }
-    for (x, y) in fill.x.iter().zip(fill.y2.iter()).rev() {
-        if scales.x.usable(*x) && scales.y.usable(*y) {
-            polygon.push(scales.map_xy(*x, *y));
-        }
-    }
-    if polygon.len() < 3 {
-        return Ok(());
-    }
-    // Prefer explicit fill.alpha when set; otherwise color's own alpha channel.
-    let fill_color = if fill.alpha < 1.0 {
-        fill.color.with_alpha(fill.alpha)
-    } else {
-        fill.color
-    };
-    draw_filled_polygon(chart, polygon, fill_color, "failed to draw fill_between")
+    draw_band(
+        chart, &fill.x, &fill.y1, &fill.y2, fill.color, scales, clip, false,
+    )
 }
 
 fn draw_fill_betweenx<DB: DrawingBackend>(
     chart: &mut Chart<'_, DB>,
     fill: &FillBetweenXSeries,
     scales: PanelScales,
-    _dpi: u32,
+    clip: ClipRect,
 ) -> Result<(), &'static str> {
-    if fill.y.len() != fill.x1.len() || fill.y.len() != fill.x2.len() || fill.y.is_empty() {
+    draw_band(
+        chart, &fill.y, &fill.x1, &fill.x2, fill.color, scales, clip, true,
+    )
+}
+
+fn draw_band<DB: DrawingBackend>(
+    chart: &mut Chart<'_, DB>,
+    positions: &[f64],
+    lower: &[f64],
+    upper: &[f64],
+    color: crate::color::Color,
+    scales: PanelScales,
+    clip: ClipRect,
+    horizontal: bool,
+) -> Result<(), &'static str> {
+    if positions.len() != lower.len() || positions.len() != upper.len() {
         return Ok(());
     }
-    let mut polygon = Vec::with_capacity(fill.y.len() * 2);
-    for (y, x) in fill.y.iter().zip(fill.x1.iter()) {
-        if scales.x.usable(*x) && scales.y.usable(*y) {
-            polygon.push(scales.map_xy(*x, *y));
-        }
-    }
-    for (y, x) in fill.y.iter().zip(fill.x2.iter()).rev() {
-        if scales.x.usable(*x) && scales.y.usable(*y) {
-            polygon.push(scales.map_xy(*x, *y));
-        }
-    }
-    if polygon.len() < 3 {
-        return Ok(());
-    }
-    let fill_color = if fill.alpha < 1.0 {
-        fill.color.with_alpha(fill.alpha)
-    } else {
-        fill.color
+
+    let point = |along, across| {
+        let (x, y) = if horizontal {
+            (across, along)
+        } else {
+            (along, across)
+        };
+        (scales.x.usable(x) && scales.y.usable(y)).then(|| scales.map_xy(x, y))
     };
-    draw_filled_polygon(chart, polygon, fill_color, "failed to draw fill_betweenx")
+    let mut bottom = Vec::new();
+    let mut top = Vec::new();
+    let mut paint_run = |bottom: &mut Vec<_>, top: &mut Vec<_>| {
+        let result = if bottom.len() >= 2 {
+            bottom.extend(top.drain(..).rev());
+            let polygon = clip_polygon(bottom, clip);
+            draw_filled_polygon(chart, polygon, color, "failed to draw band")
+        } else {
+            Ok(())
+        };
+        bottom.clear();
+        top.clear();
+        result
+    };
+    for ((&along, &lo), &hi) in positions.iter().zip(lower).zip(upper) {
+        if let (Some(a), Some(b)) = (point(along, lo), point(along, hi)) {
+            bottom.push(a);
+            top.push(b);
+        } else {
+            paint_run(&mut bottom, &mut top)?;
+        }
+    }
+    paint_run(&mut bottom, &mut top)
+}
+
+/// Sutherland–Hodgman clipping against the four edges in axis coordinates.
+fn clip_polygon(points: &[(f64, f64)], clip: ClipRect) -> Vec<(f64, f64)> {
+    if points.iter().all(|&(x, y)| point_in_clip(x, y, clip)) {
+        return points.to_vec();
+    }
+    let mut points = points.to_vec();
+    let mut clipped = Vec::new();
+    for (boundary, vertical, keep_greater) in [
+        (clip.xmin, true, true),
+        (clip.xmax, true, false),
+        (clip.ymin, false, true),
+        (clip.ymax, false, false),
+    ] {
+        let Some(&last) = points.last() else {
+            break;
+        };
+        let axis = |p: (f64, f64)| if vertical { p.0 } else { p.1 };
+        let inside = |p| {
+            if keep_greater {
+                axis(p) >= boundary
+            } else {
+                axis(p) <= boundary
+            }
+        };
+        let mut start = last;
+        for &end in &points {
+            if inside(start) != inside(end) {
+                let t = (boundary - axis(start)) / (axis(end) - axis(start));
+                let intersection = if vertical {
+                    (boundary, start.1 + t * (end.1 - start.1))
+                } else {
+                    (start.0 + t * (end.0 - start.0), boundary)
+                };
+                clipped.push(intersection);
+            }
+            if inside(end) {
+                clipped.push(end);
+            }
+            start = end;
+        }
+        std::mem::swap(&mut points, &mut clipped);
+        clipped.clear();
+    }
+    points
 }
 
 fn draw_stem<DB: DrawingBackend>(
@@ -942,7 +1001,7 @@ fn draw_stackplot<DB: DrawingBackend>(
     chart: &mut Chart<'_, DB>,
     stack: &StackplotSeries,
     scales: PanelScales,
-    dpi: u32,
+    clip: ClipRect,
 ) -> Result<(), &'static str> {
     if stack.x.is_empty() || stack.ys.is_empty() {
         return Ok(());
@@ -970,15 +1029,21 @@ fn draw_stackplot<DB: DrawingBackend>(
             default_colors[layer_idx % default_colors.len()]
         };
 
-        let fill_series = FillBetweenSeries {
-            x: stack.x.clone(),
-            y1: current_bottom.clone(),
-            y2: current_top.clone(),
-            color,
-            alpha,
-            label: String::new(),
+        let color = if alpha < 1.0 {
+            color.with_alpha(alpha)
+        } else {
+            color
         };
-        draw_fill_between(chart, &fill_series, scales, dpi)?;
+        draw_band(
+            chart,
+            &stack.x,
+            &current_bottom,
+            &current_top,
+            color,
+            scales,
+            clip,
+            false,
+        )?;
         current_bottom = current_top;
     }
     Ok(())
@@ -1942,9 +2007,20 @@ pub fn draw_boxplot<DB: DrawingBackend>(
     let positions = box_positions(boxes);
     let width = boxes.width.unwrap_or_else(|| default_box_width(&positions));
     let cap_width = 0.5 * width;
-    let edge = RGBColor(MPL_BOX_EDGE.0, MPL_BOX_EDGE.1, MPL_BOX_EDGE.2);
-    let fill = RGBColor(MPL_BOX_FACE.0, MPL_BOX_FACE.1, MPL_BOX_FACE.2);
-    let median_color = RGBColor(MPL_MEDIAN.0, MPL_MEDIAN.1, MPL_MEDIAN.2);
+    let (edge, fill, median_color) = if let Some(color) = boxes.technical_color {
+        let theme = Theme::Technical.style();
+        (
+            color.to_rgb(),
+            color.with_alpha(theme.band_alpha).to_rgba(),
+            theme.spine.to_rgb(),
+        )
+    } else {
+        (
+            RGBColor(MPL_BOX_EDGE.0, MPL_BOX_EDGE.1, MPL_BOX_EDGE.2),
+            RGBColor(MPL_BOX_FACE.0, MPL_BOX_FACE.1, MPL_BOX_FACE.2).to_rgba(),
+            RGBColor(MPL_MEDIAN.0, MPL_MEDIAN.1, MPL_MEDIAN.2),
+        )
+    };
     let flier_size = marker_radius_px(MPL_FLIER_SIZE, dpi);
     let thin_stroke = stroke_width_px(1.0, dpi);
 
@@ -2008,7 +2084,7 @@ fn draw_vertical_box<DB: DrawingBackend>(
     stats: &crate::render::scene::BoxStats,
     boxes: &BoxplotSeries,
     edge: RGBColor,
-    fill: RGBColor,
+    fill: RGBAColor,
     median_color: RGBColor,
     edge_style: ShapeStyle,
     flier_size: i32,
@@ -2095,7 +2171,7 @@ fn draw_horizontal_box<DB: DrawingBackend>(
     stats: &crate::render::scene::BoxStats,
     boxes: &BoxplotSeries,
     edge: RGBColor,
-    fill: RGBColor,
+    fill: RGBAColor,
     median_color: RGBColor,
     edge_style: ShapeStyle,
     flier_size: i32,
@@ -2180,7 +2256,7 @@ fn draw_box_rect<DB: DrawingBackend>(
     x1: f64,
     y0: f64,
     y1: f64,
-    fill: RGBColor,
+    fill: RGBAColor,
     edge_style: ShapeStyle,
     thin_stroke: u32,
 ) -> Result<(), &'static str> {
@@ -2189,7 +2265,7 @@ fn draw_box_rect<DB: DrawingBackend>(
             .draw_series(std::iter::once(Rectangle::new(
                 [(x0, y0), (x1, y1)],
                 ShapeStyle {
-                    color: fill.to_rgba(),
+                    color: fill,
                     filled: true,
                     stroke_width: thin_stroke,
                 },
@@ -2493,8 +2569,8 @@ fn draw_barh<DB: DrawingBackend>(
     let default_stroke_width = stroke_width_px(0.8, dpi);
     let default_edge = RGBColor(0, 0, 0);
     let half_h = barh.height / 2.0;
-    let base_color = barh.color.with_alpha(barh.alpha);
-    let edge_color = barh.edge_color.map(|c| c.with_alpha(barh.alpha));
+    let base_color = barh.color;
+    let edge_color = barh.edge_color;
 
     for (i, (&y_val, &width)) in barh.y.iter().zip(barh.widths.iter()).enumerate() {
         if !scales.y.usable(y_val - half_h) || !scales.y.usable(y_val + half_h) {
@@ -2525,27 +2601,14 @@ fn draw_barh<DB: DrawingBackend>(
             )))
             .map_err(|_| "failed to draw barh rect")?;
 
-        let (edge_style, should_draw_edge) = if let Some(ec) = edge_color {
-            (
-                ShapeStyle {
-                    color: ec.to_rgba(),
-                    filled: false,
-                    stroke_width: stroke_width_px(barh.edge_width, dpi),
-                },
-                barh.edge_width > 0.0,
-            )
-        } else {
-            (
-                ShapeStyle {
-                    color: default_edge.to_rgba(),
-                    filled: false,
-                    stroke_width: default_stroke_width,
-                },
-                true,
-            )
-        };
-
-        if should_draw_edge {
+        if barh.edge_width > 0.0 {
+            let edge_style = if let Some(color) = edge_color {
+                color
+                    .to_rgba()
+                    .stroke_width(stroke_width_px(barh.edge_width, dpi))
+            } else {
+                default_edge.stroke_width(default_stroke_width)
+            };
             chart
                 .draw_series(std::iter::once(Rectangle::new(
                     [(left, bottom), (right, top)],
@@ -2941,6 +3004,13 @@ fn draw_eventplot<DB: DrawingBackend>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dash_lengths_scale_with_dpi() {
+        assert_eq!(dash_pattern_px(LineDash::Dashed, 100), Some((5, 5)));
+        assert_eq!(dash_pattern_px(LineDash::Dashed, 300), Some((15, 15)));
+        assert_eq!(dash_pattern_px(LineDash::Dotted, 300), Some((3, 9)));
+    }
 
     #[test]
     fn histogram_bins_counts_data() {

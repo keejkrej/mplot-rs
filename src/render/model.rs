@@ -88,6 +88,7 @@ pub struct BoxplotSeries {
     pub width: Option<f64>,
     pub no_fliers: bool,
     pub patch_artist: bool,
+    pub technical_color: Option<Color>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -103,7 +104,6 @@ pub struct BarSeries {
     pub capsize: f64,
     pub edge_color: Option<Color>,
     pub edge_width: f64,
-    pub alpha: f64,
     pub label: String,
 }
 
@@ -120,7 +120,6 @@ pub struct BarHSeries {
     pub capsize: f64,
     pub edge_color: Option<Color>,
     pub edge_width: f64,
-    pub alpha: f64,
     pub label: String,
 }
 
@@ -138,7 +137,6 @@ pub struct FillBetweenSeries {
     pub y1: Vec<f64>,
     pub y2: Vec<f64>,
     pub color: Color,
-    pub alpha: f64,
     pub label: String,
 }
 
@@ -211,7 +209,6 @@ pub struct AxHSpanSeries {
     pub ymin: f64,
     pub ymax: f64,
     pub color: Color,
-    pub alpha: f64,
     pub label: String,
 }
 
@@ -220,7 +217,6 @@ pub struct AxVSpanSeries {
     pub xmin: f64,
     pub xmax: f64,
     pub color: Color,
-    pub alpha: f64,
     pub label: String,
 }
 
@@ -250,7 +246,6 @@ pub struct FillBetweenXSeries {
     pub x1: Vec<f64>,
     pub x2: Vec<f64>,
     pub color: Color,
-    pub alpha: f64,
     pub label: String,
 }
 
@@ -364,7 +359,6 @@ pub struct CompiledPanel {
     pub log_x: bool,
     pub log_y: bool,
     pub hide_axes: bool,
-    pub show_grid: bool,
     pub grid_style: Option<GridStyle>,
     pub spines: SpinesStyle,
     pub ticks_x: Option<TickLabels>,
@@ -382,6 +376,7 @@ pub struct CompiledPanel {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompiledFigure {
+    pub theme: crate::theme::Theme,
     pub width_in: f64,
     pub height_in: f64,
     pub dpi: u32,

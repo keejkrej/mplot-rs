@@ -2,16 +2,18 @@ use plotters::coord::Shift;
 use plotters::element::{PathElement, Polygon, Rectangle};
 use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
-use plotters::style::{Color, FontDesc, IntoFont, RGBColor, ShapeStyle, TextStyle};
+use plotters::style::{Color, FontDesc, IntoFont, ShapeStyle};
 
 use crate::color::Color as MplotColor;
 use crate::panel::{LegendLoc, LegendStyle};
 use crate::render::model::{CompiledSeries, LineSeries};
 use crate::render::mpl_style::{
     stroke_width_px, MPL_FONT, MPL_LEGEND_BORDER_AXES_PAD, MPL_LEGEND_BORDER_PAD,
-    MPL_LEGEND_HANDLE_LENGTH, MPL_LEGEND_HANDLE_TEXT_PAD, MPL_LEGEND_LABEL_SPACING, MPL_SPINE,
+    MPL_LEGEND_HANDLE_LENGTH, MPL_LEGEND_HANDLE_TEXT_PAD, MPL_LEGEND_LABEL_SPACING,
 };
+use crate::render::primitives::dash_pattern_px;
 use crate::series::{LineDash, Marker};
+use crate::theme::ThemeStyle;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LegendEntry {
@@ -46,7 +48,11 @@ pub fn collect_entries(series: &[CompiledSeries]) -> Vec<LegendEntry> {
                             };
                             Some(LegendEntry {
                                 label: label.clone(),
-                                color,
+                                color: if stack.style.alpha_value() < 1.0 {
+                                    color.with_alpha(stack.style.alpha_value())
+                                } else {
+                                    color
+                                },
                                 dash: LineDash::Solid,
                                 width: 1.0,
                                 patch: true,
@@ -90,7 +96,7 @@ pub fn collect_entries(series: &[CompiledSeries]) -> Vec<LegendEntry> {
                     .unwrap_or(crate::color::Color::hex("#1f77b4"));
                 vec![LegendEntry {
                     label: violin.style.label_value().unwrap().to_string(),
-                    color,
+                    color: color.with_alpha(color.alpha_f64() * violin.style.alpha_value()),
                     dash: LineDash::Solid,
                     width: 1.0,
                     patch: true,
@@ -154,7 +160,15 @@ pub fn collect_entries(series: &[CompiledSeries]) -> Vec<LegendEntry> {
             {
                 vec![LegendEntry {
                     label: stairs.style.label_value().unwrap().to_string(),
-                    color: stairs.style.color_value(),
+                    color: if stairs.style.fill_value() {
+                        stairs
+                            .style
+                            .fill_color_value()
+                            .unwrap_or_else(|| stairs.style.color_value())
+                            .with_alpha(stairs.style.fill_alpha_value())
+                    } else {
+                        stairs.style.color_value()
+                    },
                     dash: stairs.style.dash_value(),
                     width: stairs.style.width_value(),
                     patch: stairs.style.fill_value(),
@@ -166,7 +180,10 @@ pub fn collect_entries(series: &[CompiledSeries]) -> Vec<LegendEntry> {
             {
                 vec![LegendEntry {
                     label: quiver.style.label_value().unwrap().to_string(),
-                    color: quiver.style.color_value(),
+                    color: quiver
+                        .style
+                        .color_value()
+                        .with_alpha(quiver.style.alpha_value()),
                     dash: LineDash::Solid,
                     width: quiver.style.width_value(),
                     patch: false,
@@ -229,14 +246,16 @@ pub fn collect_entries(series: &[CompiledSeries]) -> Vec<LegendEntry> {
                 patch: false,
                 marker: Marker::None,
             }],
-            CompiledSeries::EventPlot(ev) if !ev.style.label_value().is_empty() => vec![LegendEntry {
-                label: ev.style.label_value().to_string(),
-                color: ev.style.color_value(),
-                dash: ev.style.dash_value(),
-                width: ev.style.linewidth_value(),
-                patch: false,
-                marker: Marker::None,
-            }],
+            CompiledSeries::EventPlot(ev) if !ev.style.label_value().is_empty() => {
+                vec![LegendEntry {
+                    label: ev.style.label_value().to_string(),
+                    color: ev.style.color_value().with_alpha(ev.style.alpha_value()),
+                    dash: ev.style.dash_value(),
+                    width: ev.style.linewidth_value(),
+                    patch: false,
+                    marker: Marker::None,
+                }]
+            }
             _ => Vec::new(),
         })
         .collect()
@@ -268,8 +287,19 @@ pub(crate) struct MeasuredLegend {
 ///
 /// `plot_w` is the axes width. One row is used when the labels fit; otherwise
 /// the entries stack. The height includes a gap between the legend and the title.
-pub(crate) fn legend_reserve_px(plot_w: i32, font_px: i32, entries: &[LegendEntry]) -> i32 {
-    let Some(measured) = measure_legend(plot_w, font_px, entries) else {
+pub(crate) fn legend_reserve_px(
+    plot_w: i32,
+    font_px: i32,
+    entries: &[LegendEntry],
+    style: &LegendStyle,
+) -> i32 {
+    let Some(measured) = measure_legend_styled(
+        plot_w,
+        font_px,
+        entries,
+        style.ncols,
+        style.title.as_deref(),
+    ) else {
         return 0;
     };
     measured.frame_h + font_units(MPL_LEGEND_BORDER_AXES_PAD, font_px.max(1))
@@ -387,10 +417,6 @@ fn measure_legend_styled(
     }
 }
 
-fn measure_legend(plot_w: i32, font_px: i32, entries: &[LegendEntry]) -> Option<MeasuredLegend> {
-    measure_legend_styled(plot_w, font_px, entries, 1, None)
-}
-
 /// `left, top, right, bottom` in plot-local pixels. Negative y is above the axes.
 /// `clearance_px` is the title band: the legend's lower edge sits just above it.
 fn legend_frame_above(
@@ -444,6 +470,7 @@ pub fn draw_legend<DB: DrawingBackend>(
     axes_h: i32,
     clearance_px: i32,
     style: &LegendStyle,
+    theme: &ThemeStyle,
 ) -> Result<(), &'static str> {
     let font_px = font_px.max(1);
     let Some(measured) = measure_legend_styled(
@@ -472,14 +499,14 @@ pub fn draw_legend<DB: DrawingBackend>(
     let handle_text_pad = font_units(MPL_LEGEND_HANDLE_TEXT_PAD, font_px);
     let item_gap = label_spacing.max(font_units(0.8, font_px));
     let text_h = measured.text_h;
-    let fill = RGBColor(255, 255, 255);
-    let edge = RGBColor(MPL_SPINE.0, MPL_SPINE.1, MPL_SPINE.2);
+    let fill = theme.paper.to_rgba();
+    let edge = theme.legend_border.to_rgba();
 
     if style.frameon {
         plot.draw(&Rectangle::new(
             [(left, top), (right, bottom)],
             ShapeStyle {
-                color: fill.to_rgba(),
+                color: fill,
                 filled: true,
                 stroke_width: 0,
             },
@@ -499,14 +526,17 @@ pub fn draw_legend<DB: DrawingBackend>(
     }
 
     let font: FontDesc<'static> = (MPL_FONT, font_px).into_font();
-    let text_style = TextStyle::from(font).pos(Pos::new(HPos::Left, VPos::Center));
+    let text_style = font
+        .color(&theme.text.to_rgba())
+        .pos(Pos::new(HPos::Left, VPos::Center));
 
     let mut content_top = top + border_pad;
     if let Some(ref title_str) = style.title {
         if !title_str.is_empty() {
             let title_font: FontDesc<'static> = (MPL_FONT, font_px).into_font();
-            let title_style =
-                TextStyle::from(title_font).pos(Pos::new(HPos::Center, VPos::Center));
+            let title_style = title_font
+                .color(&theme.spine.to_rgba())
+                .pos(Pos::new(HPos::Center, VPos::Center));
             let center_x = (left + right) / 2;
             let center_y = content_top + text_h / 2;
             plot.draw_text(title_str, &title_style, (center_x, center_y))
@@ -575,12 +605,11 @@ fn draw_legend_patch<DB: DrawingBackend>(
     font_px: i32,
     dpi: u32,
 ) -> Result<(), &'static str> {
-    let rgb = entry.color.to_rgb();
     let half = font_units(0.35, font_px);
     plot.draw(&Rectangle::new(
         [(x0, y - half), (x1, y + half)],
         ShapeStyle {
-            color: rgb.to_rgba(),
+            color: entry.color.to_rgba(),
             filled: true,
             stroke_width: stroke_width_px(0.8, dpi),
         },
@@ -603,14 +632,11 @@ fn draw_legend_line<DB: DrawingBackend>(
             filled: false,
             stroke_width: stroke_width_px(entry.width, dpi),
         };
-        match entry.dash {
-            LineDash::Solid => {
-                plot.draw(&PathElement::new(vec![(x0, y), (x1, y)], style))
-                    .map_err(|_| "failed to draw legend line")?;
-            }
-            LineDash::Dashed => draw_dashed_px(plot, x0, x1, y, 5, 3, style)?,
-            LineDash::DashDot => draw_dashed_px(plot, x0, x1, y, 6, 3, style)?,
-            LineDash::Dotted => draw_dashed_px(plot, x0, x1, y, 1, 2, style)?,
+        if let Some((on, off)) = dash_pattern_px(entry.dash, dpi) {
+            draw_dashed_px(plot, x0, x1, y, on as i32, off as i32, style)?;
+        } else {
+            plot.draw(&PathElement::new(vec![(x0, y), (x1, y)], style))
+                .map_err(|_| "failed to draw legend line")?;
         }
     }
     if !matches!(entry.marker, Marker::None) {
@@ -866,7 +892,7 @@ mod tests {
                 marker: Marker::None,
             })
             .collect::<Vec<_>>();
-        let measured = measure_legend(280, 12, &entries).expect("legend");
+        let measured = measure_legend_styled(280, 12, &entries, 1, None).expect("legend");
         let clearance = 28;
         let gap = 7;
         let (left, top, right, bottom) = legend_frame_above(280, &measured, clearance + gap);
@@ -875,7 +901,7 @@ mod tests {
         assert!(left >= 0);
         assert!(right <= 280);
         assert!(bottom - top < 40 || !measured.horizontal);
-        let reserve = legend_reserve_px(280, 12, &entries);
+        let reserve = legend_reserve_px(280, 12, &entries, &LegendStyle::show());
         assert!(reserve > measured.frame_h);
         assert!(reserve < 80);
     }

@@ -7,6 +7,7 @@ Humans review this file. Agents treat it as project law when changing mplot.
 **mplot** — native Rust 2D plotting with **matplotlib parity** as the north star.
 
 - **Defaults** match matplotlib (rcParams, geometry, title placement, tick/label layout, colors, fonts). When in doubt, open sibling `../matplotlib` and copy behavior — do not invent a new visual system.
+- **Technical theme.** Use `Theme::Technical` as an explicit LiSCA and publication opt-in. Keep `Theme::Matplotlib` as the builder default and validate the themes with their own rendering tests.
 - **API** exposes the same *concepts* as matplotlib (`Figure`, axes title/labels/scales/limits, series styles, gridspec, save dpi/format) via an idiomatic **builder pattern**, not a 1:1 method-name port of pyplot.
 - **Rendering fidelity** is verified against matplotlib goldens (`scripts/mpl_reference.py` → `tests/fidelity/`; rc mapping in `src/render/mpl_style.rs`).
 

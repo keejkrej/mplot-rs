@@ -1,3 +1,4 @@
+use crate::color::Color;
 use crate::colormap::Normalize;
 use crate::error::Error;
 use crate::figure::{Figure, SaveOptions};
@@ -11,16 +12,18 @@ use crate::render::model::{
     VLinesSeries, ViolinSeries,
 };
 use crate::series::{Scale, Series};
+use crate::theme::Theme;
 
 pub fn build(figure: &Figure, options: &SaveOptions) -> Result<CompiledFigure, Error> {
     let constrained = figure.constrained_layout();
     let panels = figure
         .panels()
         .iter()
-        .map(|panel| compile_panel(panel, constrained))
+        .map(|panel| compile_panel(panel, constrained, figure.theme()))
         .collect();
 
     Ok(CompiledFigure {
+        theme: figure.theme(),
         width_in: figure.size().width_in(),
         height_in: figure.size().height_in(),
         dpi: options.dpi_value(),
@@ -36,7 +39,7 @@ pub fn build(figure: &Figure, options: &SaveOptions) -> Result<CompiledFigure, E
     })
 }
 
-fn compile_panel(panel: &PanelSpec, constrained_layout: bool) -> CompiledPanel {
+fn compile_panel(panel: &PanelSpec, constrained_layout: bool, theme: Theme) -> CompiledPanel {
     let axes = &panel.axes;
     let slot = panel.slot;
     let has_colorbar = panel.series.iter().any(|series| match series {
@@ -51,6 +54,8 @@ fn compile_panel(panel: &PanelSpec, constrained_layout: bool) -> CompiledPanel {
         PanelLayout::default()
     };
 
+    let grid_style = theme.grid_style(axes.grid_style_value());
+    let mut colors = SeriesColors { theme, next: 0 };
     CompiledPanel {
         grid_rows: slot.grid_rows(),
         grid_cols: slot.grid_cols(),
@@ -68,8 +73,7 @@ fn compile_panel(panel: &PanelSpec, constrained_layout: bool) -> CompiledPanel {
         log_x: axes.x_scale_value() == Scale::Log,
         log_y: axes.y_scale_value() == Scale::Log,
         hide_axes: axes.hide_value(),
-        show_grid: axes.grid_value(),
-        grid_style: axes.grid_style_value(),
+        grid_style,
         spines: axes.spines_value(),
         ticks_x: axes.x_ticks_value().cloned(),
         ticks_y: axes.y_ticks_value().cloned(),
@@ -81,18 +85,60 @@ fn compile_panel(panel: &PanelSpec, constrained_layout: bool) -> CompiledPanel {
         show_legend: axes.legend_value().show,
         legend_style: axes.legend_value(),
         layout,
-        series: panel.series.iter().map(compile_series).collect(),
+        series: panel
+            .series
+            .iter()
+            .map(|series| compile_series(series, &mut colors))
+            .collect(),
     }
 }
 
-fn compile_series(series: &Series) -> CompiledSeries {
+struct SeriesColors {
+    theme: Theme,
+    next: usize,
+}
+
+impl SeriesColors {
+    fn resolve(&mut self, explicit: Option<Color>) -> Color {
+        explicit.unwrap_or_else(|| {
+            if self.theme == Theme::Matplotlib {
+                return Color::TABLEAU[0];
+            }
+            let color = Color::TECHNICAL[self.next];
+            self.next = (self.next + 1) % Color::TECHNICAL.len();
+            color
+        })
+    }
+
+    fn group(&mut self, explicit: &[Color], count: usize) -> Vec<Color> {
+        if explicit.is_empty() && self.theme == Theme::Technical {
+            (0..count).map(|_| self.resolve(None)).collect()
+        } else {
+            explicit.to_vec()
+        }
+    }
+
+    fn reference(&self, explicit: Option<Color>) -> Color {
+        explicit.unwrap_or(if self.theme == Theme::Technical {
+            self.theme.style().text
+        } else {
+            Color::TABLEAU[0]
+        })
+    }
+}
+
+fn apply_alpha(color: Color, alpha: f64) -> Color {
+    if alpha < 1.0 {
+        color.with_alpha(alpha)
+    } else {
+        color
+    }
+}
+
+fn compile_series(series: &Series, colors: &mut SeriesColors) -> CompiledSeries {
     match series {
         Series::Line { x, y, style } => {
-            let color = if style.alpha_value() < 1.0 {
-                style.color_value().with_alpha(style.alpha_value())
-            } else {
-                style.color_value()
-            };
+            let color = apply_alpha(colors.resolve(style.explicit_color()), style.alpha_value());
             CompiledSeries::Line(LineSeries {
                 x: x.clone(),
                 y: y.clone(),
@@ -104,11 +150,7 @@ fn compile_series(series: &Series) -> CompiledSeries {
             })
         }
         Series::Scatter { x, y, style } => {
-            let color = if style.alpha_value() < 1.0 {
-                style.color_value().with_alpha(style.alpha_value())
-            } else {
-                style.color_value()
-            };
+            let color = apply_alpha(colors.resolve(style.color_value()), style.alpha_value());
             CompiledSeries::Scatter(ScatterSeries {
                 x: x.clone(),
                 y: y.clone(),
@@ -125,20 +167,10 @@ fn compile_series(series: &Series) -> CompiledSeries {
             })
         }
         Series::ErrorBar { x, y, style } => {
-            let color = if style.alpha_value() < 1.0 {
-                style.color_value().with_alpha(style.alpha_value())
-            } else {
-                style.color_value()
-            };
+            let color = apply_alpha(colors.resolve(style.color_value()), style.alpha_value());
             let ecolor = style
                 .ecolor_value()
-                .map(|c| {
-                    if style.alpha_value() < 1.0 {
-                        c.with_alpha(style.alpha_value())
-                    } else {
-                        c
-                    }
-                })
+                .map(|c| apply_alpha(c, style.alpha_value()))
                 .unwrap_or(color);
             CompiledSeries::ErrorBar(ErrorBarSeries {
                 x: x.clone(),
@@ -160,11 +192,7 @@ fn compile_series(series: &Series) -> CompiledSeries {
             })
         }
         Series::Step { x, y, style } => {
-            let color = if style.alpha_value() < 1.0 {
-                style.color_value().with_alpha(style.alpha_value())
-            } else {
-                style.color_value()
-            };
+            let color = apply_alpha(colors.resolve(style.color_value()), style.alpha_value());
             CompiledSeries::Step(StepSeries {
                 x: x.clone(),
                 y: y.clone(),
@@ -183,17 +211,24 @@ fn compile_series(series: &Series) -> CompiledSeries {
             width: style.width_value(),
             no_fliers: style.no_fliers_value(),
             patch_artist: style.patch_artist_value(),
+            technical_color: (colors.theme == Theme::Technical).then(|| colors.resolve(None)),
         }),
-        Series::Violin { groups, style } => CompiledSeries::Violin(ViolinSeries {
-            groups: groups.clone(),
-            style: style.clone(),
-        }),
+        Series::Violin { groups, style } => {
+            let color = colors.resolve(style.face_color_value());
+            let edge = style
+                .edge_color_value()
+                .unwrap_or(if colors.theme == Theme::Technical {
+                    color
+                } else {
+                    Color::TABLEAU[0]
+                });
+            CompiledSeries::Violin(ViolinSeries {
+                groups: groups.clone(),
+                style: style.clone().face_color(color).edge_color(edge),
+            })
+        }
         Series::Bar { x, heights, style } => {
-            let color = if style.alpha_value() < 1.0 {
-                style.color_value().with_alpha(style.alpha_value())
-            } else {
-                style.color_value()
-            };
+            let color = apply_alpha(colors.resolve(style.color_value()), style.alpha_value());
             CompiledSeries::Bar(BarSeries {
                 x: x.clone(),
                 heights: heights.clone(),
@@ -204,18 +239,15 @@ fn compile_series(series: &Series) -> CompiledSeries {
                 yerr: style.yerr_value().map(|y| y.to_vec()),
                 yerr_lower: style.yerr_lower_value().map(|y| y.to_vec()),
                 capsize: style.capsize_value(),
-                edge_color: style.edge_color_value(),
+                edge_color: style
+                    .edge_color_value()
+                    .map(|edge| apply_alpha(edge, style.alpha_value())),
                 edge_width: style.edge_width_value(),
-                alpha: style.alpha_value(),
                 label: style.label_value().unwrap_or("").to_string(),
             })
         }
         Series::BarH { y, widths, style } => {
-            let color = if style.alpha_value() < 1.0 {
-                style.color_value().with_alpha(style.alpha_value())
-            } else {
-                style.color_value()
-            };
+            let color = apply_alpha(colors.resolve(style.color_value()), style.alpha_value());
             CompiledSeries::BarH(BarHSeries {
                 y: y.clone(),
                 widths: widths.clone(),
@@ -226,16 +258,17 @@ fn compile_series(series: &Series) -> CompiledSeries {
                 xerr: style.xerr_value().map(|x| x.to_vec()),
                 xerr_lower: style.xerr_lower_value().map(|x| x.to_vec()),
                 capsize: style.capsize_value(),
-                edge_color: style.edge_color_value(),
+                edge_color: style
+                    .edge_color_value()
+                    .map(|edge| apply_alpha(edge, style.alpha_value())),
                 edge_width: style.edge_width_value(),
-                alpha: style.alpha_value(),
                 label: style.label_value().unwrap_or("").to_string(),
             })
         }
         Series::Histogram { data, style } => CompiledSeries::Histogram(HistSeries {
             data: data.clone(),
             bins: style.bins_value(),
-            color: style.color_value(),
+            color: colors.resolve(style.color_value()),
             label: style.label_value().unwrap_or("").to_string(),
         }),
         Series::FillBetween { x, y1, y2, style } => {
@@ -243,8 +276,10 @@ fn compile_series(series: &Series) -> CompiledSeries {
                 x: x.clone(),
                 y1: y1.clone(),
                 y2: y2.clone(),
-                color: style.color_value().with_alpha(style.alpha_value()),
-                alpha: style.alpha_value(),
+                color: style.fill_color(
+                    colors.resolve(style.color_value()),
+                    colors.theme.style().band_alpha,
+                ),
                 label: style.label_value().unwrap_or("").to_string(),
             })
         }
@@ -253,36 +288,42 @@ fn compile_series(series: &Series) -> CompiledSeries {
                 y: y.clone(),
                 x1: x1.clone(),
                 x2: x2.clone(),
-                color: style.color_value().with_alpha(style.alpha_value()),
-                alpha: style.alpha_value(),
+                color: style.fill_color(
+                    colors.resolve(style.color_value()),
+                    colors.theme.style().band_alpha,
+                ),
                 label: style.label_value().unwrap_or("").to_string(),
             })
         }
         Series::Stem { x, y, style } => CompiledSeries::Stem(StemSeries {
             x: x.clone(),
             y: y.clone(),
-            style: style.clone(),
+            style: style.clone().color(colors.resolve(style.explicit_color())),
         }),
         Series::Stackplot { x, ys, style } => CompiledSeries::Stackplot(StackplotSeries {
             x: x.clone(),
             ys: ys.clone(),
-            style: style.clone(),
+            style: style
+                .clone()
+                .colors(colors.group(style.colors_value(), ys.len())),
         }),
         Series::Stairs { values, edges, style } => CompiledSeries::Stairs(StairsSeries {
             values: values.clone(),
             edges: edges.clone(),
-            style: style.clone(),
+            style: style.clone().color(colors.resolve(style.explicit_color())),
         }),
         Series::Quiver { x, y, u, v, style } => CompiledSeries::Quiver(QuiverSeries {
             x: x.clone(),
             y: y.clone(),
             u: u.clone(),
             v: v.clone(),
-            style: style.clone(),
+            style: style.clone().color(colors.resolve(style.explicit_color())),
         }),
         Series::Pie { values, style } => CompiledSeries::Pie(PieSeries {
             values: values.clone(),
-            style: style.clone(),
+            style: style
+                .clone()
+                .colors(colors.group(style.colors_value(), values.len())),
         }),
         Series::Hist2D { x, y, style } => CompiledSeries::Hist2D(Hist2DSeries {
             x: x.clone(),
@@ -354,14 +395,20 @@ fn compile_series(series: &Series) -> CompiledSeries {
         }),
         Series::AxHLine { y, style } => CompiledSeries::AxHLine(AxHLineSeries {
             y: *y,
-            color: style.color_value(),
+            color: apply_alpha(
+                colors.reference(style.explicit_color()),
+                style.alpha_value(),
+            ),
             width: style.width_value(),
             dash: style.dash_value(),
             label: style.label_value().unwrap_or("").to_string(),
         }),
         Series::AxVLine { x, style } => CompiledSeries::AxVLine(AxVLineSeries {
             x: *x,
-            color: style.color_value(),
+            color: apply_alpha(
+                colors.reference(style.explicit_color()),
+                style.alpha_value(),
+            ),
             width: style.width_value(),
             dash: style.dash_value(),
             label: style.label_value().unwrap_or("").to_string(),
@@ -369,15 +416,19 @@ fn compile_series(series: &Series) -> CompiledSeries {
         Series::AxHSpan { ymin, ymax, style } => CompiledSeries::AxHSpan(AxHSpanSeries {
             ymin: *ymin,
             ymax: *ymax,
-            color: style.color_value().with_alpha(style.alpha_value()),
-            alpha: style.alpha_value(),
+            color: style.fill_color(
+                colors.reference(style.color_value()),
+                colors.theme.style().band_alpha,
+            ),
             label: style.label_value().unwrap_or("").to_string(),
         }),
         Series::AxVSpan { xmin, xmax, style } => CompiledSeries::AxVSpan(AxVSpanSeries {
             xmin: *xmin,
             xmax: *xmax,
-            color: style.color_value().with_alpha(style.alpha_value()),
-            alpha: style.alpha_value(),
+            color: style.fill_color(
+                colors.reference(style.color_value()),
+                colors.theme.style().band_alpha,
+            ),
             label: style.label_value().unwrap_or("").to_string(),
         }),
         Series::AxLine {
@@ -389,7 +440,9 @@ fn compile_series(series: &Series) -> CompiledSeries {
             p1: *p1,
             p2: *p2,
             slope: *slope,
-            style: style.clone(),
+            style: style
+                .clone()
+                .color(colors.reference(style.explicit_color())),
         }),
         Series::HLines {
             y,
@@ -400,7 +453,7 @@ fn compile_series(series: &Series) -> CompiledSeries {
             y: y.clone(),
             xmin: xmin.clone(),
             xmax: xmax.clone(),
-            style: style.clone(),
+            style: style.clone().color(colors.resolve(style.explicit_color())),
         }),
         Series::VLines {
             x,
@@ -411,11 +464,11 @@ fn compile_series(series: &Series) -> CompiledSeries {
             x: x.clone(),
             ymin: ymin.clone(),
             ymax: ymax.clone(),
-            style: style.clone(),
+            style: style.clone().color(colors.resolve(style.explicit_color())),
         }),
         Series::EventPlot { positions, style } => CompiledSeries::EventPlot(EventplotSeries {
             positions: positions.clone(),
-            style: style.clone(),
+            style: style.clone().color(colors.resolve(style.explicit_color())),
         }),
     }
 }

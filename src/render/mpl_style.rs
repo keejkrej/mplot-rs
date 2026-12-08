@@ -120,9 +120,9 @@ pub fn label_area_bottom_px(label_fontsize: f64, tick_fontsize: f64, dpi: u32) -
 ///
 /// Title text itself is drawn centered on the Axes box (not this full cell);
 /// this only reserves vertical space above the spines.
-pub fn title_pad_px(title_fontsize: f64, dpi: u32) -> i32 {
+pub fn title_pad_px(title_fontsize: f64, title_pad: f64, dpi: u32) -> i32 {
     let title_px = pt_to_px(title_fontsize.max(MPL_FONT_SIZE * 0.5), dpi);
-    let pad_px = pt_to_px(MPL_TITLE_PAD, dpi);
+    let pad_px = pt_to_px(title_pad, dpi);
     // titlepad + roughly half the title glyph height (baseline sits on pad line).
     (pad_px + title_px * 0.75).round() as i32
 }

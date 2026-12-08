@@ -28,6 +28,18 @@ impl Color {
         Color::rgb(23, 190, 207),
     ];
 
+    /// Series inks for [`crate::Theme::Technical`], in cycle order.
+    pub const TECHNICAL: [Color; 8] = [
+        Color::rgb(0x00, 0x7C, 0x9A), // cyan
+        Color::rgb(0xA8, 0x64, 0x00), // amber
+        Color::rgb(0xBA, 0x3F, 0x2B), // vermilion
+        Color::rgb(0x00, 0x7A, 0x64), // teal
+        Color::rgb(0x40, 0x56, 0xA6), // indigo
+        Color::rgb(0x64, 0x75, 0x1D), // olive
+        Color::rgb(0x9B, 0x42, 0x6B), // magenta
+        Color::rgb(0x4D, 0x68, 0x7C), // slate
+    ];
+
     pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
         Color { r, g, b, a: 255 }
     }

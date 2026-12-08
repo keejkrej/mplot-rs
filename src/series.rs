@@ -66,7 +66,7 @@ pub enum VerticalAlignment {
 /// Styling for line series.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LineStyle {
-    color: Color,
+    color: Option<Color>,
     width: f64,
     dash: LineDash,
     marker: Marker,
@@ -77,7 +77,7 @@ pub struct LineStyle {
 impl Default for LineStyle {
     fn default() -> Self {
         LineStyle {
-            color: Color::TABLEAU[0],
+            color: None,
             width: DEFAULT_LINE_WIDTH,
             dash: LineDash::Solid,
             marker: Marker::None,
@@ -93,7 +93,7 @@ impl LineStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -123,6 +123,10 @@ impl LineStyle {
     }
 
     pub(crate) fn color_value(&self) -> Color {
+        self.color.unwrap_or(Color::TABLEAU[0])
+    }
+
+    pub(crate) fn explicit_color(&self) -> Option<Color> {
         self.color
     }
 
@@ -382,7 +386,7 @@ impl ViolinStyle {
 /// Styling for bar charts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarStyle {
-    color: Color,
+    color: Option<Color>,
     width: f64,
     baseline: f64,
     bottom: Option<Vec<f64>>,
@@ -398,7 +402,7 @@ pub struct BarStyle {
 impl Default for BarStyle {
     fn default() -> Self {
         BarStyle {
-            color: Color::TABLEAU[0],
+            color: None,
             width: 0.8,
             baseline: 0.0,
             bottom: None,
@@ -419,7 +423,7 @@ impl BarStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -486,7 +490,7 @@ impl BarStyle {
         self
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
@@ -535,7 +539,7 @@ impl BarStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct HistStyle {
     bins: usize,
-    color: Color,
+    color: Option<Color>,
     label: Option<String>,
 }
 
@@ -543,7 +547,7 @@ impl Default for HistStyle {
     fn default() -> Self {
         HistStyle {
             bins: 10,
-            color: Color::TABLEAU[0],
+            color: None,
             label: None,
         }
     }
@@ -560,7 +564,7 @@ impl HistStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -573,7 +577,7 @@ impl HistStyle {
         self.bins
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
@@ -585,16 +589,16 @@ impl HistStyle {
 /// Styling for filled regions between curves.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FillBetweenStyle {
-    color: Color,
-    alpha: f64,
+    color: Option<Color>,
+    alpha: Option<f64>,
     label: Option<String>,
 }
 
 impl Default for FillBetweenStyle {
     fn default() -> Self {
         FillBetweenStyle {
-            color: Color::TABLEAU[0],
-            alpha: 0.3,
+            color: None,
+            alpha: None,
             label: None,
         }
     }
@@ -606,12 +610,12 @@ impl FillBetweenStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
     pub fn alpha(mut self, alpha: f64) -> Self {
-        self.alpha = alpha.clamp(0.0, 1.0);
+        self.alpha = Some(alpha.clamp(0.0, 1.0));
         self
     }
 
@@ -620,12 +624,16 @@ impl FillBetweenStyle {
         self
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
-    pub(crate) fn alpha_value(&self) -> f64 {
-        self.alpha
+    pub(crate) fn fill_color(&self, color: Color, default_alpha: f64) -> Color {
+        match self.alpha {
+            Some(alpha) => color.with_alpha(alpha),
+            None if color.a == 255 => color.with_alpha(default_alpha),
+            None => color,
+        }
     }
 
     pub(crate) fn label_value(&self) -> Option<&str> {
@@ -865,7 +873,7 @@ pub struct EventplotStyle {
     orientation: EventplotOrientation,
     lineoffset: f64,
     linelength: f64,
-    color: Color,
+    color: Option<Color>,
     linewidth: f64,
     dash: LineDash,
     alpha: f64,
@@ -878,7 +886,7 @@ impl Default for EventplotStyle {
             orientation: EventplotOrientation::Horizontal,
             lineoffset: 1.0,
             linelength: 1.0,
-            color: Color::TABLEAU[0],
+            color: None,
             linewidth: 1.5,
             dash: LineDash::Solid,
             alpha: 1.0,
@@ -908,7 +916,7 @@ impl EventplotStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -945,6 +953,10 @@ impl EventplotStyle {
     }
 
     pub fn color_value(&self) -> Color {
+        self.color.unwrap_or(Color::TABLEAU[0])
+    }
+
+    pub(crate) fn explicit_color(&self) -> Option<Color> {
         self.color
     }
 
@@ -1181,7 +1193,7 @@ impl AnnotationStyle {
 /// Styling for scatter series.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScatterStyle {
-    color: Color,
+    color: Option<Color>,
     size: f64,
     sizes: Option<Vec<f64>>,
     values: Option<Vec<f64>>,
@@ -1196,7 +1208,7 @@ pub struct ScatterStyle {
 impl Default for ScatterStyle {
     fn default() -> Self {
         ScatterStyle {
-            color: Color::TABLEAU[0],
+            color: None,
             size: 36.0,
             sizes: None,
             values: None,
@@ -1216,7 +1228,7 @@ impl ScatterStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -1281,7 +1293,7 @@ impl ScatterStyle {
         self
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
@@ -1329,7 +1341,7 @@ pub struct ErrorBarStyle {
     yerr_lower: Option<Vec<f64>>,
     xerr: Option<Vec<f64>>,
     xerr_lower: Option<Vec<f64>>,
-    color: Color,
+    color: Option<Color>,
     line_width: f64,
     dash: LineDash,
     marker: Marker,
@@ -1348,7 +1360,7 @@ impl Default for ErrorBarStyle {
             yerr_lower: None,
             xerr: None,
             xerr_lower: None,
-            color: Color::TABLEAU[0],
+            color: None,
             line_width: DEFAULT_LINE_WIDTH,
             dash: LineDash::Solid,
             marker: Marker::Circle,
@@ -1406,7 +1418,7 @@ impl ErrorBarStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -1475,7 +1487,7 @@ impl ErrorBarStyle {
         self.xerr_lower.as_deref()
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
@@ -1529,7 +1541,7 @@ pub enum StepWhere {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StepStyle {
     where_step: StepWhere,
-    color: Color,
+    color: Option<Color>,
     width: f64,
     dash: LineDash,
     label: Option<String>,
@@ -1540,7 +1552,7 @@ impl Default for StepStyle {
     fn default() -> Self {
         StepStyle {
             where_step: StepWhere::Pre,
-            color: Color::TABLEAU[0],
+            color: None,
             width: DEFAULT_LINE_WIDTH,
             dash: LineDash::Solid,
             label: None,
@@ -1564,7 +1576,7 @@ impl StepStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -1592,7 +1604,7 @@ impl StepStyle {
         self.where_step
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
@@ -1616,7 +1628,7 @@ impl StepStyle {
 /// Styling for horizontal bar charts.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BarHStyle {
-    color: Color,
+    color: Option<Color>,
     height: f64,
     baseline: f64,
     left: Option<Vec<f64>>,
@@ -1632,7 +1644,7 @@ pub struct BarHStyle {
 impl Default for BarHStyle {
     fn default() -> Self {
         BarHStyle {
-            color: Color::TABLEAU[0],
+            color: None,
             height: 0.8,
             baseline: 0.0,
             left: None,
@@ -1653,7 +1665,7 @@ impl BarHStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -1720,7 +1732,7 @@ impl BarHStyle {
         self
     }
 
-    pub(crate) fn color_value(&self) -> Color {
+    pub(crate) fn color_value(&self) -> Option<Color> {
         self.color
     }
 
@@ -1769,7 +1781,7 @@ impl BarHStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct StemStyle {
     bottom: f64,
-    color: Color,
+    color: Option<Color>,
     line_width: f64,
     line_dash: LineDash,
     marker: Marker,
@@ -1785,7 +1797,7 @@ impl Default for StemStyle {
     fn default() -> Self {
         StemStyle {
             bottom: 0.0,
-            color: Color::TABLEAU[0],
+            color: None,
             line_width: DEFAULT_LINE_WIDTH,
             line_dash: LineDash::Solid,
             marker: Marker::Circle,
@@ -1810,7 +1822,7 @@ impl StemStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -1864,6 +1876,10 @@ impl StemStyle {
     }
 
     pub(crate) fn color_value(&self) -> Color {
+        self.color.unwrap_or(Color::TABLEAU[0])
+    }
+
+    pub(crate) fn explicit_color(&self) -> Option<Color> {
         self.color
     }
 
@@ -1969,7 +1985,7 @@ impl StackplotStyle {
 /// Styling for stairs / step histogram plots (matplotlib `ax.stairs(...)`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct StairsStyle {
-    color: Color,
+    color: Option<Color>,
     width: f64,
     dash: LineDash,
     fill: bool,
@@ -1983,7 +1999,7 @@ pub struct StairsStyle {
 impl Default for StairsStyle {
     fn default() -> Self {
         StairsStyle {
-            color: Color::TABLEAU[0],
+            color: None,
             width: DEFAULT_LINE_WIDTH,
             dash: LineDash::Solid,
             fill: false,
@@ -2002,7 +2018,7 @@ impl StairsStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -2047,6 +2063,10 @@ impl StairsStyle {
     }
 
     pub(crate) fn color_value(&self) -> Color {
+        self.color.unwrap_or(Color::TABLEAU[0])
+    }
+
+    pub(crate) fn explicit_color(&self) -> Option<Color> {
         self.color
     }
 
@@ -2086,7 +2106,7 @@ impl StairsStyle {
 /// Styling for quiver / 2D vector field plots (matplotlib `ax.quiver(...)`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct QuiverStyle {
-    color: Color,
+    color: Option<Color>,
     width: f64,
     scale: f64,
     arrow_size: f64,
@@ -2097,7 +2117,7 @@ pub struct QuiverStyle {
 impl Default for QuiverStyle {
     fn default() -> Self {
         QuiverStyle {
-            color: Color::TABLEAU[0],
+            color: None,
             width: DEFAULT_LINE_WIDTH,
             scale: 1.0,
             arrow_size: 4.0,
@@ -2113,7 +2133,7 @@ impl QuiverStyle {
     }
 
     pub fn color(mut self, color: Color) -> Self {
-        self.color = color;
+        self.color = Some(color);
         self
     }
 
@@ -2143,6 +2163,10 @@ impl QuiverStyle {
     }
 
     pub(crate) fn color_value(&self) -> Color {
+        self.color.unwrap_or(Color::TABLEAU[0])
+    }
+
+    pub(crate) fn explicit_color(&self) -> Option<Color> {
         self.color
     }
 
